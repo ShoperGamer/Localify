@@ -1,0 +1,29 @@
+# Dependencies & Build outputs
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Capacitor generated native platforms
+android/
+ios/
+
+# Python & Old AI Model folders
+.venv/
+whisper-th-small/
+whisper-th-small-onnx/
+whisper-th-tiny/
+whisper-th-tiny-onnx/
+public/models/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
