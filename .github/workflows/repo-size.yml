@@ -2,6 +2,11 @@ name: Report Repository Size
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run only (ตรวจสอบรายการไฟล์ที่จะลบโดยยังไม่ลบจริง)'
+        type: boolean
+        default: true
   push:
     branches:
       - main
@@ -10,7 +15,7 @@ jobs:
   repo-size:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
 
     steps:
       - name: Checkout Repository (Full History)
@@ -18,15 +23,24 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Calculate Repository & Git History Size
+      - name: Calculate Repository Size (Before Cleanup)
+        id: size_before
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_FULL_NAME: ${{ github.repository }}
         run: |
+          TOTAL_SIZE=$(du -sh . | awk '{print $1}')
+          GIT_SIZE=$(du -sh .git | awk '{print $1}')
+          WORK_SIZE=$(du -sh --exclude=.git . | awk '{print $1}')
+
+          echo "total_size=$TOTAL_SIZE" >> "$GITHUB_OUTPUT"
+          echo "git_size=$GIT_SIZE" >> "$GITHUB_OUTPUT"
+          echo "work_size=$WORK_SIZE" >> "$GITHUB_OUTPUT"
+
           echo "=== 1. Working Tree & .git Size ==="
-          du -sh .
-          du -sh .git
-          du -sh --exclude=.git .
+          echo "Total (with .git) : $TOTAL_SIZE"
+          echo ".git History      : $GIT_SIZE"
+          echo "Workspace Only    : $WORK_SIZE"
 
           echo "=== 2. Git Object & Packfile Stats ==="
           git count-objects -vH
@@ -40,3 +54,114 @@ jobs:
           else
             curl -fsSL "https://api.github.com/repos/${REPO_FULL_NAME}" | grep -E '"size"' || true
           fi
+
+      - name: Clean Up Unused Files
+        id: cleanup
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_DRY_RUN" = "false" ]; then
+            DRY_RUN="false"
+          else
+            DRY_RUN="true"
+          fi
+
+          # รายชื่อโฟลเดอร์ที่ถูกสร้างใหม่ได้ตอน Build และไฟล์รูปเก่าที่ไม่ใช้แล้ว (ไม่แตะ android-template)
+          TARGETS=(
+            "android"
+            "assets"
+            "dist"
+            "public/Localify.jpg"
+            "public/Localify_2.jpg"
+            "public/Localify_logo_design_request_bfec30c9_2K.jpg"
+            "public/Neon Green Signal Pin.png"
+            "assets/Localify.jpg"
+            "Localify.jpg"
+            "Localify_2.jpg"
+            "Localify_logo_design_request_bfec30c9_2K.jpg"
+            "Neon Green Signal Pin.png"
+          )
+
+          # ป้องกันการลบไฟล์รูปสำรอง หากยังไม่มีไฟล์ไอคอน PNG หลักใน public/
+          if [ ! -f "public/Localify.png" ] && [ ! -f "public/logo.png" ]; then
+            echo "Warning: No primary PNG icon found in public/. Skipping legacy image deletion."
+            FILTERED=()
+            for item in "${TARGETS[@]}"; do
+              case "$item" in
+                *.jpg|*.png) ;;
+                *) FILTERED+=("$item") ;;
+              esac
+            done
+            TARGETS=("${FILTERED[@]}")
+          fi
+
+          FOUND_ITEMS=()
+          for target in "${TARGETS[@]}"; do
+            if [ -e "$target" ]; then
+              ITEM_SIZE=$(du -sh "$target" 2>/dev/null | awk '{print $1}')
+              FOUND_ITEMS+=("- \`$target\` ($ITEM_SIZE)")
+              echo "Found unused target: $target ($ITEM_SIZE)"
+
+              if [ "$DRY_RUN" != "true" ]; then
+                git rm -r --ignore-unmatch -f -- "$target" 2>/dev/null || rm -rf -- "$target"
+              fi
+            fi
+          done
+
+          if [ "${#FOUND_ITEMS[@]}" -eq 0 ]; then
+            echo "status=clean" >> "$GITHUB_OUTPUT"
+            echo "No unused target files or folders found."
+            exit 0
+          fi
+
+          printf "%s\n" "${FOUND_ITEMS[@]}" > /tmp/cleanup_items.txt
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "status=dry_run" >> "$GITHUB_OUTPUT"
+            echo "Dry run mode: listed ${#FOUND_ITEMS[@]} item(s) without deleting."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          if git diff --staged --quiet; then
+            echo "status=no_changes" >> "$GITHUB_OUTPUT"
+            echo "No tracked changes staged for commit."
+          else
+            git commit -m "chore: clean up unused build artifacts and legacy icon files"
+            git push origin HEAD:main
+            echo "status=deleted" >> "$GITHUB_OUTPUT"
+            echo "Committed and pushed cleanup changes to main."
+          fi
+
+      - name: Calculate Repository Size (After Cleanup) & Write Summary
+        run: |
+          TOTAL_AFTER=$(du -sh . | awk '{print $1}')
+          GIT_AFTER=$(du -sh .git | awk '{print $1}')
+          WORK_AFTER=$(du -sh --exclude=.git . | awk '{print $1}')
+
+          echo "=== Working Tree Size After Cleanup ==="
+          echo "Total (with .git) : $TOTAL_AFTER"
+          echo ".git History      : $GIT_AFTER"
+          echo "Workspace Only    : $WORK_AFTER"
+          find . -not -path '*/.git/*' -type f -exec du -h {} + | sort -rh | head -n 15
+
+          {
+            echo "## Repository Size & Cleanup Report"
+            echo ""
+            echo "| Metric | Before | After |"
+            echo "| :--- | :---: | :---: |"
+            echo "| **Total (with .git)** | ${{ steps.size_before.outputs.total_size }} | $TOTAL_AFTER |"
+            echo "| **.git History** | ${{ steps.size_before.outputs.git_size }} | $GIT_AFTER |"
+            echo "| **Workspace Only** | ${{ steps.size_before.outputs.work_size }} | $WORK_AFTER |"
+            echo ""
+            echo "**Cleanup Status:** \`${{ steps.cleanup.outputs.status }}\`"
+            if [ -f /tmp/cleanup_items.txt ]; then
+              echo ""
+              echo "### Target Items Detected"
+              cat /tmp/cleanup_items.txt
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

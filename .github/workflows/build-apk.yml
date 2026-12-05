@@ -39,14 +39,17 @@ jobs:
             ${{ runner.os }}-gradle-
 
       - name: Restore Persistent Keystore
+        id: keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             mkdir -p ~/.android
             echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "mode=Persistent Secret" >> "$GITHUB_OUTPUT"
             echo "Restored persistent debug.keystore"
           else
+            echo "mode=Auto-generated Debug" >> "$GITHUB_OUTPUT"
             echo "No ANDROID_DEBUG_KEYSTORE_BASE64 secret set; Gradle will generate one"
           fi
 
@@ -58,6 +61,7 @@ jobs:
           npm run build
 
       - name: Initialize & Configure Capacitor Android
+        id: android_cfg
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -85,6 +89,9 @@ jobs:
           sed -i "s/versionCode 1/versionCode ${GITHUB_RUN_NUMBER}/g" android/app/build.gradle
           sed -i "s/versionName \"1.0\"/versionName \"${VERSION_NAME}\"/g" android/app/build.gradle
 
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
           npx cap sync android
 
           # เตรียมไฟล์โลโก้ PNG แท้และสร้างไอคอนหน้าจอโฮม Android หลัง sync เสร็จเพื่อไม่ให้ถูกทับ
@@ -92,9 +99,12 @@ jobs:
           mkdir -p assets
           if [ -f "public/Localify.png" ]; then
             cp public/Localify.png assets/icon-only.png
+            echo "source_icon=public/Localify.png" >> "$GITHUB_OUTPUT"
           elif [ -f "public/logo.png" ]; then
             cp public/logo.png assets/icon-only.png
+            echo "source_icon=public/logo.png" >> "$GITHUB_OUTPUT"
           else
+            echo "source_icon=Not Found" >> "$GITHUB_OUTPUT"
             echo "::error::Source icon not found at public/Localify.png or public/logo.png."
             exit 1
           fi
@@ -106,7 +116,10 @@ jobs:
             --splashBackgroundColorDark '#121212'
 
       - name: Verify Generated Icon Resources
+        id: verify_res
         run: |
+          echo "res_status=Failed" >> "$GITHUB_OUTPUT"
+
           echo "=== 1. Prepared Icon Info ==="
           if [ -f "assets/icon-only.png" ]; then
             ls -lh assets/icon-only.png
@@ -136,6 +149,8 @@ jobs:
             exit 1
           fi
           GEN_HASH=$(sha256sum "$GEN_XXXHDPI" | awk '{print $1}')
+          echo "prep_sha=${SRC_HASH}" >> "$GITHUB_OUTPUT"
+          echo "gen_sha=${GEN_HASH}" >> "$GITHUB_OUTPUT"
           echo "Prepared SHA-256  : $SRC_HASH"
           echo "Generated SHA-256 : $GEN_HASH"
 
@@ -154,21 +169,32 @@ jobs:
             echo "::error::One or more required mipmap launcher icons were missing or empty."
             exit 1
           fi
+
+          echo "res_status=Passed (12 icons)" >> "$GITHUB_OUTPUT"
           echo "All required mipmap launcher icons exist and are non-empty."
 
       - name: Compile APK with Gradle
+        id: gradle_build
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
 
       - name: Verify Icon Inside Built APK
+        id: verify_apk
         run: |
+          echo "apk_status=Failed" >> "$GITHUB_OUTPUT"
+
           APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_PATH" ]; then
             echo "::error::Built APK not found at $APK_PATH"
             exit 1
           fi
+
+          APK_SIZE_HUMAN=$(du -h "$APK_PATH" | awk '{print $1}')
+          APK_FILE_HASH=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          echo "apk_size=${APK_SIZE_HUMAN}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha=${APK_FILE_HASH}" >> "$GITHUB_OUTPUT"
 
           echo "=== AndroidManifest.xml icon attributes ==="
           grep -nE "android:icon|android:roundIcon" android/app/src/main/AndroidManifest.xml || true
@@ -197,6 +223,8 @@ jobs:
           SRC_ICON_HASH=$(sha256sum assets/icon-only.png | awk '{print $1}')
           APK_ICON_SIZE=$(wc -c < "$EXTRACT_DIR/apk_ic_launcher.png")
 
+          echo "apk_icon_sha=${APK_ICON_HASH}" >> "$GITHUB_OUTPUT"
+
           echo "Prepared icon SHA-256  : $SRC_ICON_HASH"
           echo "Generated icon SHA-256 : $GEN_ICON_HASH"
           echo "APK icon SHA-256       : $APK_ICON_HASH ($APK_ICON_SIZE bytes)"
@@ -214,6 +242,7 @@ jobs:
           fi
 
           rm -rf "$EXTRACT_DIR"
+          echo "apk_status=Verified (Matched)" >> "$GITHUB_OUTPUT"
           echo "Verified: Icon inside built APK matches generated mipmap resource."
 
       - name: Upload APK Artifact
@@ -227,3 +256,29 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Write Build Summary
+        if: always()
+        run: |
+          {
+            echo "## Localify Android Build Summary"
+            echo ""
+            echo "| Item | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Build Status** | \`${{ job.status }}\` |"
+            echo "| **App Version** | \`${{ steps.android_cfg.outputs.version_name || 'N/A' }}\` (versionCode: \`${{ steps.android_cfg.outputs.version_code || 'N/A' }}\`) |"
+            echo "| **Keystore** | ${{ steps.keystore.outputs.mode || 'N/A' }} |"
+            echo "| **Source Icon** | \`${{ steps.android_cfg.outputs.source_icon || 'N/A' }}\` |"
+            echo "| **Resource Check** | ${{ steps.verify_res.outputs.res_status || 'Skipped' }} |"
+            echo "| **APK Icon Check** | ${{ steps.verify_apk.outputs.apk_status || 'Skipped' }} |"
+            echo "| **APK File Size** | \`${{ steps.verify_apk.outputs.apk_size || 'N/A' }}\` |"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo ""
+            echo "| Target | SHA-256 |"
+            echo "| :--- | :--- |"
+            echo "| **Prepared Icon (\`assets/icon-only.png\`)** | \`${{ steps.verify_res.outputs.prep_sha || 'N/A' }}\` |"
+            echo "| **Generated Resource (\`mipmap-xxxhdpi/ic_launcher.png\`)** | \`${{ steps.verify_res.outputs.gen_sha || 'N/A' }}\` |"
+            echo "| **APK Embedded Icon (\`ic_launcher.png\`)** | \`${{ steps.verify_apk.outputs.apk_icon_sha || 'N/A' }}\` |"
+            echo "| **Built APK (\`app-debug.apk\`)** | \`${{ steps.verify_apk.outputs.apk_sha || 'N/A' }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
