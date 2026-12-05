@@ -39,10 +39,16 @@ jobs:
             ${{ runner.os }}-gradle-
 
       - name: Restore Persistent Keystore
-        if: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p ~/.android
-          echo "${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}" | base64 -d > ~/.android/debug.keystore
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Restored persistent debug.keystore"
+          else
+            echo "No ANDROID_DEBUG_KEYSTORE_BASE64 secret set; Gradle will generate one"
+          fi
 
       - name: Install NPM Dependencies & Build Web Bundle
         env:
@@ -59,8 +65,12 @@ jobs:
 
           # เตรียมไฟล์โลโก้และสร้างไอคอนหน้าจอโฮม Android
           mkdir -p assets
-          if [ ! -f "assets/icon-only.png" ] && [ -f "public/Localify.webp" ]; then
-            cp public/logo.png assets/icon-only.png
+          if [ ! -f "assets/icon-only.png" ]; then
+            if [ -f "public/Localify.webp" ]; then
+              convert public/Localify.webp assets/icon-only.png
+            elif [ -f "public/logo.png" ]; then
+              cp public/logo.png assets/icon-only.png
+            fi
           fi
           npx capacitor-assets generate --android \
             --iconBackgroundColor '#121212' \
