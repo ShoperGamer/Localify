@@ -1,9 +1,7 @@
-
-
 <div align="center">
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ShoperGamer/Localify/main/public/Localify.webp" alt="Localify Logo" width="100" height="100">
+  <img src="https://raw.githubusercontent.com/ShoperGamer/Localify/main/public/Localify.png" alt="Localify Logo" width="100" height="100">
 </p>
 
 **แอปฟังเพลงออฟไลน์และสตูดิโอจัดการเนื้อเพลง (.LRC) สำหรับมือถือ**  
