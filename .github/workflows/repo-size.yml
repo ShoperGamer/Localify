@@ -1,0 +1,42 @@
+name: Report Repository Size
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  repo-size:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Repository (Full History)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Calculate Repository & Git History Size
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_FULL_NAME: ${{ github.repository }}
+        run: |
+          echo "=== 1. Working Tree & .git Size ==="
+          du -sh .
+          du -sh .git
+          du -sh --exclude=.git .
+
+          echo "=== 2. Git Object & Packfile Stats ==="
+          git count-objects -vH
+
+          echo "=== 3. Top 15 Largest Files in Current Workspace ==="
+          find . -not -path '*/.git/*' -type f -exec du -h {} + | sort -rh | head -n 15
+
+          echo "=== 4. GitHub API Repository Size (KB) ==="
+          if command -v gh >/dev/null 2>&1; then
+            gh api "repos/${REPO_FULL_NAME}" --jq '{name: .full_name, size_kb: .size, size_mb: (.size / 1024 | floor)}'
+          else
+            curl -fsSL "https://api.github.com/repos/${REPO_FULL_NAME}" | grep -E '"size"' || true
+          fi
