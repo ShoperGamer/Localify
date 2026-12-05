@@ -2,14 +2,24 @@
 node_modules/
 dist/
 dist-ssr/
+.vite/
 *.local
 
-# Capacitor generated native platforms
+# Signing Keys & Environment Secrets
+*.keystore
+*.jks
+.env
+.env.*
+!.env.example
+
+# Capacitor generated native platforms & assets
 android/
 ios/
+assets/
 
 # Python & Old AI Model folders
 .venv/
+__pycache__/
 whisper-th-small/
 whisper-th-small-onnx/
 whisper-th-tiny/

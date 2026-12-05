@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- สิทธิ์อ่านไฟล์เพลงสำหรับ Android 13+ (API 33+) และ Android รุ่นก่อนหน้า -->
+    <!-- สิทธิ์อ่านและบันทึกไฟล์เพลงลงเครื่อง -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- สิทธิ์เล่นเพลงต่อเนื่องขณะปิดหน้าจอ (Background Audio & Lock Screen) -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -25,10 +27,50 @@
             android:theme="@style/AppTheme.NoActionBarLaunch"
             android:launchMode="singleTask"
             android:exported="true">
+
+            <!-- เปิดแอปปกติจากหน้าจอโฮม -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- แสดงตัวเลือก "Localify" ตอนกดเปิดไฟล์เพลง (Open With) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+
+            <!-- แสดงตัวเลือก "Localify" ตอนกดแชร์ไฟล์เพลงเดียว (Share) -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+
+            <!-- แสดงตัวเลือก "Localify" ตอนกดแชร์หลายไฟล์เพลงพร้อมกัน -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
         </activity>
+
+        <!-- Service แสดงเครื่องเล่นเพลงแบบ Realtime บนแถบแจ้งเตือนและหน้าจอล็อก -->
+        <service
+            android:name=".MediaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <receiver
+            android:name="androidx.media.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

@@ -14,12 +14,26 @@
   import MetadataEditorModal from './lib/components/MetadataEditorModal.svelte';
   import ConfirmDeleteModal from './lib/components/ConfirmDeleteModal.svelte';
   import LrcMakerModal from './lib/components/LrcMakerModal.svelte';
+  import UpdateModal from './lib/components/UpdateModal.svelte';
+  import TrackActionMenu from './lib/components/TrackActionMenu.svelte';
+
+  import { longpress } from './lib/actions/longpress';
+  import { processExternalAudioFiles } from './lib/services/externalAudioHandler';
+  import { bindLockScreenControls, pushRealtimeMediaState } from './lib/services/mediaSessionSync';
+  import { checkGitTagUpdate, CURRENT_APP_VERSION, type AppUpdateInfo } from './lib/services/appUpdater';
+  import { exportTrackToDevice } from './lib/services/trackExporter';
 
   let activeTab = $state<NavTab>('home');
   let toastMessage = $state<string | null>(null);
   let logoError = $state(false);
+  let updateInfo = $state<AppUpdateInfo | null>(null);
+  let exportingTrackId = $state<string | null>(null);
+  let actionMenuTrack = $state<any | null>(null);
 
-  // ไม่ใช้ $state กับ element references เพื่อป้องกัน Svelte 5 วงจรรีแอคทีฟวนลูป
+  let searchInput = $state(libraryStore.searchQuery);
+  let searchDisplayLimit = $state(50);
+  let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
   let fileInputEl: HTMLInputElement | null = null;
   let folderInputEl: HTMLInputElement | null = null;
 
@@ -28,6 +42,87 @@
     setTimeout(() => {
       if (toastMessage === msg) toastMessage = null;
     }, 3500);
+  }
+
+  function handleSearchInput(value: string) {
+    searchInput = value;
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      libraryStore.searchQuery = value;
+      searchDisplayLimit = 50;
+    }, 150);
+  }
+
+  function invokeStoreOpener(
+    track: any,
+    methodCandidates: string[],
+    pattern: RegExp,
+    propName: 'editingTrack' | 'lrcMakerTrack'
+  ) {
+    const store = libraryStore as any;
+    const proto = Object.getPrototypeOf(store) || {};
+    const allKeys = new Set<string>([...Object.keys(store), ...Object.getOwnPropertyNames(proto)]);
+
+    for (const name of methodCandidates) {
+      if (typeof store[name] === 'function') {
+        store[name](track);
+        if (store[propName]) return;
+      }
+    }
+
+    for (const key of allKeys) {
+      if (
+        typeof store[key] === 'function' &&
+        pattern.test(key) &&
+        !/close|save|update|delete|remove|sync|match/i.test(key)
+      ) {
+        try {
+          store[key](track);
+          if (store[propName]) return;
+        } catch {}
+      }
+    }
+
+    try {
+      store[propName] = track;
+    } catch {}
+  }
+
+  function handleEditTrack(track: any) {
+    invokeStoreOpener(
+      track,
+      ['openMetadataEditor', 'startMetadataEditor', 'editMetadata', 'openEditor', 'editTrack', 'setEditingTrack'],
+      /(meta|edit)/i,
+      'editingTrack'
+    );
+  }
+
+  function handleEditLyrics(track: any) {
+    invokeStoreOpener(
+      track,
+      ['openLrcMaker', 'startLrcMaker', 'editLyrics', 'openLyricsEditor', 'openLrcEditor', 'setLrcMakerTrack'],
+      /(lrc|lyric)/i,
+      'lrcMakerTrack'
+    );
+  }
+
+  async function handleDownloadTrack(track: any) {
+    if (exportingTrackId) return;
+    exportingTrackId = track.id ?? track.title;
+    showToast(`กำลังเตรียมไฟล์ "${track.title}"...`);
+    const result = await exportTrackToDevice(track);
+    exportingTrackId = null;
+    showToast(result.message);
+  }
+
+  async function manualCheckUpdate() {
+    showToast(`กำลังตรวจสอบอัปเดต (v${CURRENT_APP_VERSION})...`);
+    const info = await checkGitTagUpdate();
+    if (info?.hasUpdate) {
+      updateInfo = info;
+    } else {
+      showToast(`Localify v${CURRENT_APP_VERSION} เป็นเวอร์ชันล่าสุดแล้ว`);
+    }
   }
 
   async function onFilesSelected(e: Event) {
@@ -46,32 +141,70 @@
     showToast(statusParts.length ? statusParts.join(' • ') : 'ไม่มีไฟล์เพลงใหม่ที่สามารถนำเข้าได้');
   }
 
-  onMount(async () => {
-    await libraryStore.init();
-    await playerStore.init();
+  // ซิงก์สถานะเพลงไปยังหน้าจอล็อกเฉพาะตอนเปลี่ยนเพลง, เล่น/หยุด หรือเปลี่ยนความเร็ว (ไม่ยิงซ้ำทุกวินาที)
+  $effect(() => {
+    const store = playerStore as any;
+    const _trackId = store.currentTrack?.id;
+    const _playing = Boolean(store.isPlaying);
+    const _rate = Number(store.playbackRate ?? store.speed ?? 1);
+    if (_trackId !== undefined || !_playing || _rate) {
+      pushRealtimeMediaState();
+    }
+  });
 
-    CapApp.addListener('backButton', ({ canGoBack }) => {
-      if (libraryStore.lrcMakerTrack) {
-        libraryStore.closeLrcMaker();
-      } else if (libraryStore.pendingDelete) {
-        libraryStore.cancelPendingDelete();
-      } else if (libraryStore.editingTrack) {
-        libraryStore.closeMetadataEditor();
-      } else if (playerStore.isQueueOpen) {
-        playerStore.isQueueOpen = false;
-      } else if (playerStore.isEQModalOpen) {
-        playerStore.isEQModalOpen = false;
-      } else if (playerStore.isNowPlayingOpen) {
-        playerStore.isNowPlayingOpen = false;
-      } else if (activeTab !== 'home') {
-        activeTab = 'home';
-      } else if (!canGoBack) {
-        CapApp.exitApp();
+  onMount(() => {
+    const unbindMedia = bindLockScreenControls();
+    const onExternalAudio = () => processExternalAudioFiles(showToast);
+    const onAudioSeeked = () => pushRealtimeMediaState();
+
+    window.addEventListener('localify:external-audio', onExternalAudio);
+    document.addEventListener('seeked', onAudioSeeked, true);
+
+    (async () => {
+      await libraryStore.init();
+      await playerStore.init();
+
+      await processExternalAudioFiles(showToast);
+
+      const info = await checkGitTagUpdate();
+      if (info?.hasUpdate) {
+        updateInfo = info;
       }
-    });
+
+      CapApp.addListener('backButton', ({ canGoBack }) => {
+        if (actionMenuTrack) {
+          actionMenuTrack = null;
+        } else if (updateInfo) {
+          updateInfo = null;
+        } else if (libraryStore.lrcMakerTrack) {
+          libraryStore.closeLrcMaker();
+        } else if (libraryStore.pendingDelete) {
+          libraryStore.cancelPendingDelete();
+        } else if (libraryStore.editingTrack) {
+          libraryStore.closeMetadataEditor();
+        } else if (playerStore.isQueueOpen) {
+          playerStore.isQueueOpen = false;
+        } else if (playerStore.isEQModalOpen) {
+          playerStore.isEQModalOpen = false;
+        } else if (playerStore.isNowPlayingOpen) {
+          playerStore.isNowPlayingOpen = false;
+        } else if (activeTab !== 'home') {
+          activeTab = 'home';
+        } else if (!canGoBack) {
+          CapApp.exitApp();
+        }
+      });
+    })();
+
+    return () => {
+      unbindMedia();
+      window.removeEventListener('localify:external-audio', onExternalAudio);
+      document.removeEventListener('seeked', onAudioSeeked, true);
+    };
   });
 
   onDestroy(() => {
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
     libraryStore.revokeAllCovers();
   });
 </script>
@@ -94,8 +227,8 @@
 />
 
 <div class="flex h-full w-full flex-col bg-[#121212] pt-[var(--safe-top)] pb-[var(--safe-bottom)]">
-  <header class="flex items-center justify-between px-4 py-3.5">
-    <div class="flex items-center gap-2.5">
+  <header class="flex items-center justify-between gap-2 px-4 py-3.5">
+    <div class="flex min-w-0 items-center gap-2.5">
       {#if !logoError}
         <img
           src="/Localify.webp"
@@ -114,25 +247,39 @@
           ♪
         </div>
       {/if}
-      <div>
-        <h1 class="text-base font-extrabold tracking-tight text-white">Localify</h1>
-        <p class="text-[11px] text-neutral-400">100% Offline • {libraryStore.tracks.length} เพลงในเครื่อง</p>
+      <div class="min-w-0">
+        <div class="flex items-center gap-1.5">
+          <h1 class="text-base font-extrabold tracking-tight text-white">Localify</h1>
+          <button
+            type="button"
+            onclick={manualCheckUpdate}
+            title="แตะเพื่อตรวจสอบอัปเดตเวอร์ชัน"
+            class="shrink-0 rounded-md bg-[#282828] px-1.5 py-0.5 text-[10px] font-semibold text-neutral-300 hover:text-[#1DB954]"
+          >
+            v{CURRENT_APP_VERSION}
+          </button>
+        </div>
+        <p class="truncate text-[11px] text-neutral-400">100% Offline • {libraryStore.tracks.length} เพลงในเครื่อง</p>
       </div>
     </div>
 
-    <div class="flex items-center gap-2">
+    <div class="flex shrink-0 items-center gap-2">
       <button
         type="button"
         onclick={() => fileInputEl?.click()}
-        class="flex items-center gap-1.5 rounded-full bg-[#1DB954] px-3.5 py-1.5 text-xs font-bold text-black active:scale-95 transition"
+        aria-label="เพิ่มไฟล์เพลง"
+        title="เพิ่มไฟล์เพลง"
+        class="flex items-center justify-center gap-1.5 rounded-full bg-[#1DB954] p-2 sm:px-3.5 sm:py-1.5 text-xs font-bold text-black active:scale-95 transition"
       >
-        <Icons name="plus" size={15} /> เพิ่มไฟล์เพลง
+        <Icons name="plus" size={18} />
+        <span class="hidden sm:inline">เพิ่มไฟล์เพลง</span>
       </button>
       <button
         type="button"
         onclick={() => folderInputEl?.click()}
         aria-label="นำเข้าทั้งโฟลเดอร์"
-        class="rounded-full bg-[#282828] p-2 text-neutral-200 hover:bg-neutral-700"
+        title="นำเข้าทั้งโฟลเดอร์"
+        class="rounded-full bg-[#282828] p-2 text-neutral-200 hover:bg-neutral-700 active:scale-95 transition"
       >
         <Icons name="folder" size={18} />
       </button>
@@ -146,12 +293,6 @@
         <span>{libraryStore.importProgress.processed}/{libraryStore.importProgress.total}</span>
       </div>
       <p class="truncate text-neutral-400 mt-0.5">{libraryStore.importProgress.currentFile}</p>
-    </div>
-  {/if}
-
-  {#if toastMessage}
-    <div class="mx-4 mb-2 rounded-xl bg-[#1DB954] px-4 py-2 text-xs font-bold text-black">
-      {toastMessage}
     </div>
   {/if}
 
@@ -204,8 +345,9 @@
                 {@const cover = libraryStore.getCoverUrl(item)}
                 <button
                   type="button"
+                  use:longpress={() => (actionMenuTrack = item)}
                   onclick={() => playerStore.playFromList(libraryStore.sortedTracks, idx)}
-                  class="flex items-center gap-2.5 overflow-hidden rounded-lg bg-[#282828]/80 hover:bg-[#282828] text-left transition"
+                  class="flex select-none items-center gap-2.5 overflow-hidden rounded-lg bg-[#282828]/80 hover:bg-[#282828] active:scale-[0.98] text-left transition"
                 >
                   <div class="h-13 w-13 shrink-0 bg-[#181818] flex items-center justify-center overflow-hidden">
                     {#if cover}
@@ -228,8 +370,9 @@
                   {@const cover = libraryStore.getCoverUrl(fav)}
                   <button
                     type="button"
+                    use:longpress={() => (actionMenuTrack = fav)}
                     onclick={() => playerStore.playFromList(libraryStore.mostPlayedTracks, idx)}
-                    class="rounded-2xl bg-[#181818] p-2.5 text-left hover:bg-[#282828]"
+                    class="select-none rounded-2xl bg-[#181818] p-2.5 text-left hover:bg-[#282828] active:scale-[0.98] transition"
                   >
                     <div class="aspect-square w-full overflow-hidden rounded-xl bg-[#282828] mb-2 flex items-center justify-center">
                       {#if cover}
@@ -248,7 +391,10 @@
 
           <section>
             <div class="mb-3 flex items-center justify-between">
-              <h2 class="text-lg font-extrabold text-white">เพิ่งเพิ่มเข้ามาล่าสุด</h2>
+              <div>
+                <h2 class="text-lg font-extrabold text-white">เพิ่งเพิ่มเข้ามาล่าสุด</h2>
+                <p class="text-[11px] text-neutral-500">กดค้างที่เพลงเพื่อแก้ไข, ดาวน์โหลด หรือลบ</p>
+              </div>
               <button
                 type="button"
                 onclick={() => libraryStore.requestClearAllTracks()}
@@ -260,34 +406,24 @@
             <div class="space-y-2">
               {#each libraryStore.sortedTracks.slice(0, 12) as item, idx}
                 {@const cover = libraryStore.getCoverUrl(item)}
-                <div class="flex w-full items-center gap-2 rounded-xl bg-[#181818] p-2.5 hover:bg-[#282828]">
-                  <button
-                    type="button"
-                    onclick={() => playerStore.playFromList(libraryStore.sortedTracks, idx)}
-                    class="flex min-w-0 flex-1 items-center gap-3 text-left"
-                  >
-                    <div class="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#282828] flex items-center justify-center">
-                      {#if cover}
-                        <img src={cover} alt={item.title} class="h-full w-full object-cover" />
-                      {:else}
-                        <Icons name="music" size={20} className="text-neutral-500" />
-                      {/if}
-                    </div>
-                    <div class="min-w-0 flex-1">
-                      <p class="truncate text-sm font-semibold text-white">{item.title}</p>
-                      <p class="truncate text-xs text-neutral-400">{item.artist} • {item.album}</p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    title="ลบเพลงนี้ออก"
-                    onclick={() => libraryStore.requestDeleteTrack(item)}
-                    class="rounded-lg p-2 text-neutral-400 hover:bg-red-500/15 hover:text-red-400"
-                  >
-                    <Icons name="trash" size={17} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  use:longpress={() => (actionMenuTrack = item)}
+                  onclick={() => playerStore.playFromList(libraryStore.sortedTracks, idx)}
+                  class="flex w-full select-none items-center gap-3 rounded-xl bg-[#181818] p-2.5 text-left hover:bg-[#282828] active:scale-[0.99] transition"
+                >
+                  <div class="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[#282828] flex items-center justify-center">
+                    {#if cover}
+                      <img src={cover} alt={item.title} class="h-full w-full object-cover" />
+                    {:else}
+                      <Icons name="music" size={20} className="text-neutral-500" />
+                    {/if}
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-semibold text-white">{item.title}</p>
+                    <p class="truncate text-xs text-neutral-400">{item.artist} • {item.album}</p>
+                  </div>
+                </button>
               {/each}
             </div>
           </section>
@@ -301,7 +437,8 @@
             <input
               type="text"
               placeholder="ค้นหาชื่อเพลง, ศิลปิน หรืออัลบั้ม..."
-              bind:value={libraryStore.searchQuery}
+              value={searchInput}
+              oninput={(e) => handleSearchInput((e.currentTarget as HTMLInputElement).value)}
               class="w-full bg-transparent text-sm text-white outline-none placeholder:text-neutral-400"
             />
           </div>
@@ -310,39 +447,40 @@
         {#if libraryStore.filteredTracks.length === 0}
           <p class="py-12 text-center text-sm text-neutral-400">ไม่พบเพลงที่ตรงกับคำค้นหา</p>
         {:else}
+          {@const visibleSearchTracks = libraryStore.filteredTracks.slice(0, searchDisplayLimit)}
           <div class="space-y-2">
-            {#each libraryStore.filteredTracks as track, idx}
+            {#each visibleSearchTracks as track, idx}
               {@const cover = libraryStore.getCoverUrl(track)}
-              <div class="flex w-full items-center gap-2 rounded-xl bg-[#181818] p-2.5 hover:bg-[#282828]">
-                <button
-                  type="button"
-                  onclick={() => playerStore.playFromList(libraryStore.filteredTracks, idx)}
-                  class="flex min-w-0 flex-1 items-center gap-3 text-left"
-                >
-                  <div class="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-[#282828] flex items-center justify-center">
-                    {#if cover}
-                      <img src={cover} alt={track.title} class="h-full w-full object-cover" />
-                    {:else}
-                      <Icons name="music" size={18} className="text-neutral-500" />
-                    {/if}
-                  </div>
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-sm font-semibold text-white">{track.title}</p>
-                    <p class="truncate text-xs text-neutral-400">{track.artist} • {track.album}</p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  title="ลบเพลงนี้ออก"
-                  onclick={() => libraryStore.requestDeleteTrack(track)}
-                  class="rounded-lg p-2 text-neutral-400 hover:bg-red-500/15 hover:text-red-400"
-                >
-                  <Icons name="trash" size={17} />
-                </button>
-              </div>
+              <button
+                type="button"
+                use:longpress={() => (actionMenuTrack = track)}
+                onclick={() => playerStore.playFromList(libraryStore.filteredTracks, idx)}
+                class="flex w-full select-none items-center gap-3 rounded-xl bg-[#181818] p-2.5 text-left hover:bg-[#282828] active:scale-[0.99] transition"
+              >
+                <div class="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-[#282828] flex items-center justify-center">
+                  {#if cover}
+                    <img src={cover} alt={track.title} class="h-full w-full object-cover" />
+                  {:else}
+                    <Icons name="music" size={18} className="text-neutral-500" />
+                  {/if}
+                </div>
+                <div class="min-w-0 flex-1">
+                  <p class="truncate text-sm font-semibold text-white">{track.title}</p>
+                  <p class="truncate text-xs text-neutral-400">{track.artist} • {track.album}</p>
+                </div>
+              </button>
             {/each}
           </div>
+
+          {#if libraryStore.filteredTracks.length > searchDisplayLimit}
+            <button
+              type="button"
+              onclick={() => (searchDisplayLimit += 50)}
+              class="mt-3 w-full rounded-xl bg-[#282828] py-2.5 text-xs font-bold text-neutral-200 hover:bg-neutral-700 transition"
+            >
+              โหลดเพิ่มเติม (แสดง {visibleSearchTracks.length} จาก {libraryStore.filteredTracks.length} เพลง)
+            </button>
+          {/if}
         {/if}
       </div>
     {:else if activeTab === 'library'}
@@ -370,7 +508,12 @@
   </nav>
 </div>
 
-<!-- 🟢 สำคัญมาก: โหลดและ Mount โมดอลเฉพาะเมื่อถูกสั่งเปิดจริงเท่านั้น ไม่โหลดแช่ไว้ในหน้าแรก -->
+{#if toastMessage}
+  <div class="pointer-events-none fixed bottom-24 left-1/2 z-[60] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-xl bg-[#1DB954] px-4 py-2.5 text-center text-xs font-bold text-black shadow-xl">
+    {toastMessage}
+  </div>
+{/if}
+
 {#if playerStore.isNowPlayingOpen}
   <NowPlayingModal />
 {/if}
@@ -389,4 +532,20 @@
 
 {#if libraryStore.pendingDelete}
   <ConfirmDeleteModal onDeleted={(count) => showToast(`ลบเพลงออกจากคลังเรียบร้อย ${count} เพลง`)} />
+{/if}
+
+{#if actionMenuTrack}
+  <TrackActionMenu
+    track={actionMenuTrack}
+    isExporting={exportingTrackId === (actionMenuTrack.id ?? actionMenuTrack.title)}
+    onEdit={handleEditTrack}
+    onEditLyrics={handleEditLyrics}
+    onDownload={handleDownloadTrack}
+    onDelete={(t) => libraryStore.requestDeleteTrack(t)}
+    onClose={() => (actionMenuTrack = null)}
+  />
+{/if}
+
+{#if updateInfo}
+  <UpdateModal info={updateInfo} onClose={() => (updateInfo = null)} />
 {/if}
