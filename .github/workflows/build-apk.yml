@@ -87,60 +87,17 @@ jobs:
 
           npx cap sync android
 
-          # เตรียมไฟล์โลโก้ PNG แท้จาก Localify.jpg (จัดให้อยู่ตรงกลางใน Safe Zone + พื้นหลัง #121212)
+          # เตรียมไฟล์โลโก้ PNG แท้และสร้างไอคอนหน้าจอโฮม Android หลัง sync เสร็จเพื่อไม่ให้ถูกทับ
           rm -rf assets
           mkdir -p assets
-
-          SRC_JPG=""
-          for candidate in "public/Localify.jpg" "assets/Localify.jpg" "Localify.jpg"; do
-            if [ -f "$candidate" ]; then
-              SRC_JPG="$candidate"
-              break
-            fi
-          done
-
-          if [ -z "$SRC_JPG" ]; then
-            echo "::error::Fallback source image Localify.jpg not found in public/Localify.jpg, assets/Localify.jpg, or root."
+          if [ -f "public/Localify.png" ]; then
+            cp public/Localify.png assets/icon-only.png
+          elif [ -f "public/logo.png" ]; then
+            cp public/logo.png assets/icon-only.png
+          else
+            echo "::error::Source icon not found at public/Localify.png or public/logo.png."
             exit 1
           fi
-
-          SRC_JPG="$SRC_JPG" python3 - <<'PYEOF'
-          import os
-          import subprocess
-          import sys
-
-          src_path = os.environ["SRC_JPG"]
-          out_path = "assets/icon-only.png"
-
-          try:
-              from PIL import Image
-          except ImportError:
-              subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "Pillow"])
-              from PIL import Image
-
-          img = Image.open(src_path).convert("RGB")
-          w, h = img.size
-
-          crop_x = int(w * 0.04)
-          crop_y = int(h * 0.04)
-          cropped = img.crop((crop_x, crop_y, w - crop_x, h - crop_y))
-
-          cw, ch = cropped.size
-          side = min(cw, ch)
-          left = (cw - side) // 2
-          top = (ch - side) // 2
-          square = cropped.crop((left, top, left + side, top + side))
-
-          canvas_size = 1024
-          target_size = 696
-          resized = square.resize((target_size, target_size), Image.Resampling.LANCZOS)
-
-          canvas = Image.new("RGBA", (canvas_size, canvas_size), (18, 18, 18, 255))
-          offset = (canvas_size - target_size) // 2
-          canvas.paste(resized.convert("RGBA"), (offset, offset))
-          canvas.save(out_path, format="PNG")
-          print(f"Prepared {out_path} ({canvas_size}x{canvas_size} RGBA PNG) from {src_path} ({w}x{h})")
-          PYEOF
 
           npx capacitor-assets generate --android \
             --iconBackgroundColor '#121212' \
@@ -151,9 +108,14 @@ jobs:
       - name: Verify Generated Icon Resources
         run: |
           echo "=== 1. Prepared Icon Info ==="
-          ls -lh assets/icon-only.png
-          file assets/icon-only.png 2>/dev/null || true
-          sha256sum assets/icon-only.png
+          if [ -f "assets/icon-only.png" ]; then
+            ls -lh assets/icon-only.png
+            file assets/icon-only.png 2>/dev/null || true
+            sha256sum assets/icon-only.png
+          else
+            echo "::error::Prepared icon file missing: assets/icon-only.png"
+            exit 1
+          fi
 
           echo "=== 2. Generated mipmap & adaptive icon files ==="
           find android/app/src/main/res -maxdepth 3 -name "*ic_launcher*" -exec ls -lh {} +
@@ -174,8 +136,8 @@ jobs:
             exit 1
           fi
           GEN_HASH=$(sha256sum "$GEN_XXXHDPI" | awk '{print $1}')
-          echo "Prepared PNG SHA-256  : $SRC_HASH"
-          echo "Generated SHA-256     : $GEN_HASH"
+          echo "Prepared SHA-256  : $SRC_HASH"
+          echo "Generated SHA-256 : $GEN_HASH"
 
           MISSING=0
           for density in ldpi mdpi hdpi xhdpi xxhdpi xxxhdpi; do
@@ -189,7 +151,7 @@ jobs:
           done
 
           if [ "$MISSING" -ne 0 ]; then
-            echo "::error::One or more required launcher icons were missing or empty."
+            echo "::error::One or more required mipmap launcher icons were missing or empty."
             exit 1
           fi
           echo "All required mipmap launcher icons exist and are non-empty."
@@ -235,9 +197,9 @@ jobs:
           SRC_ICON_HASH=$(sha256sum assets/icon-only.png | awk '{print $1}')
           APK_ICON_SIZE=$(wc -c < "$EXTRACT_DIR/apk_ic_launcher.png")
 
-          echo "Prepared PNG SHA-256  : $SRC_ICON_HASH"
-          echo "Generated icon SHA-256: $GEN_ICON_HASH"
-          echo "APK icon SHA-256    : $APK_ICON_HASH ($APK_ICON_SIZE bytes)"
+          echo "Prepared icon SHA-256  : $SRC_ICON_HASH"
+          echo "Generated icon SHA-256 : $GEN_ICON_HASH"
+          echo "APK icon SHA-256       : $APK_ICON_HASH ($APK_ICON_SIZE bytes)"
 
           if [ "$APK_ICON_SIZE" -le 0 ]; then
             echo "::error::Extracted icon inside $APK_PATH ($APK_XXXHDPI_ENTRY) is empty (0 bytes)."
@@ -246,7 +208,7 @@ jobs:
           fi
 
           if [ "$APK_ICON_HASH" != "$GEN_ICON_HASH" ]; then
-            echo "::error::Icon inside $APK_PATH ($APK_XXXHDPI_ENTRY) does not match generated icon! Expected SHA-256: $GEN_ICON_HASH, Got: $APK_ICON_HASH (Prepared PNG SHA-256: $SRC_ICON_HASH). Possible resource override during Gradle build or aapt2 processing."
+            echo "::error::Icon inside $APK_PATH ($APK_XXXHDPI_ENTRY) does not match generated icon! Expected SHA-256: $GEN_ICON_HASH, Got: $APK_ICON_HASH (Prepared icon SHA-256: $SRC_ICON_HASH). Possible resource override during Gradle build or aapt2 processing."
             rm -rf "$EXTRACT_DIR"
             exit 1
           fi
