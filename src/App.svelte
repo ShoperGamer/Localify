@@ -231,7 +231,7 @@
     <div class="flex min-w-0 items-center gap-2.5">
       {#if !logoError}
         <img
-          src="/Localify.webp"
+          src="/Localify.png"
           alt="Localify Logo"
           width="36"
           height="36"
