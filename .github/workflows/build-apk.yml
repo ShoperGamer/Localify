@@ -134,35 +134,23 @@ jobs:
             exit 1
           fi
 
-          export SRC
-          python3 -c "
-          import os, subprocess, sys
-          src = os.environ['SRC']
-          try:
-              from PIL import Image
-          except ImportError:
-              subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'Pillow'])
-              from PIL import Image
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          fi
 
-          img = Image.open(src).convert('RGBA')
-          w, h = img.size
-          side = min(w, h)
-          left, top = (w - side) // 2, (h - side) // 2
-          img = img.crop((left, top, left + side, top + side))
+          ffmpeg -y -i "$SRC" \
+            -vf "crop='min(iw,ih)':'min(iw,ih)',scale=660:660:flags=lanczos,format=rgba" \
+            /tmp/fg_660.png
 
-          canvas_size = 1024
-          logo_size = int(canvas_size * 0.66)
-          img = img.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
+          ffmpeg -y \
+            -f lavfi -i "color=c=#121212:s=1024x1024:d=1,format=rgba" \
+            -i /tmp/fg_660.png \
+            -filter_complex "[0:v][1:v]overlay=(W-w)/2:(H-h)/2:format=auto" \
+            -frames:v 1 \
+            assets/logo.png
 
-          canvas = Image.new('RGBA', (canvas_size, canvas_size), (18, 18, 18, 255))
-          offset = (canvas_size - logo_size) // 2
-          canvas.paste(img, (offset, offset), img)
-
-          canvas.save('assets/logo.png', format='PNG')
-          print(f'Prepared assets/logo.png from {src}')
-          "
-
-          rm -f assets/icon-only.png assets/icon-foreground.png assets/icon-background.png || true
+          rm -f /tmp/fg_660.png assets/icon-only.png assets/icon-foreground.png assets/icon-background.png || true
+          echo "Prepared assets/logo.png from ${SRC}"
           echo "source_icon=${SRC}" >> "$GITHUB_OUTPUT"
 
       - name: Generate Capacitor Assets
@@ -245,11 +233,8 @@ jobs:
           echo "apk_size=$(du -h "$APK_PATH" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           echo "apk_sha=$(sha256sum "$APK_PATH" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
-          APK_ICONS=$(python3 -c "import zipfile; print('\n'.join(zipfile.ZipFile('$APK_PATH').namelist()))" | grep -E "ic_launcher|mipmap" || true)
-          [ -n "$APK_ICONS" ] || { echo "::error::No launcher entries in APK"; exit 1; }
-
-          ENTRY=$(echo "$APK_ICONS" | grep -E "mipmap-xxxhdpi.*ic_launcher_foreground\.png$" | head -n 1)
-          [ -n "$ENTRY" ] || { echo "::error::xxxhdpi foreground not in APK"; exit 1; }
+          APK_ICONS=$(python3 -c "import zipfile; print('\n'.join(zipfile.ZipFile('$APK_PATH').namelist()))" | grep -E "mipmap-xxxhdpi.*ic_launcher_foreground\.png$" || true)
+          [ -n "$APK_ICONS" ] || { echo "::error::xxxhdpi foreground not in APK"; exit 1; }
 
           ICON_INFO=$(python3 -c "
           import zipfile, hashlib
