@@ -1,0 +1,251 @@
+name: Build Localify APK (Gitea)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java JDK 21 for Capacitor 6
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        run: |
+          set -e
+          SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+
+          curl -fSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+          python3 -c "import zipfile; zipfile.ZipFile('/tmp/cmdline-tools.zip').extractall('$SDK_ROOT/cmdline-tools')"
+          rm -f /tmp/cmdline-tools.zip
+
+          mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          chmod -R +x "$SDK_ROOT/cmdline-tools/latest/bin"
+
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Restore Persistent Keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "mode=Persistent Secret" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=Auto-generated Debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install NPM Dependencies & Build Web Bundle
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            export VITE_APP_VERSION="${{ github.ref_name }}"
+          fi
+          npm install
+          npm install --save-dev "@capacitor/assets@^4"
+          npm run build
+
+      - name: Initialize & Configure Capacitor Android
+        id: android_cfg
+        run: |
+          set -e
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+          cp android-template/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+
+          MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
+          PKG_DIR=$(dirname "$MAIN_ACT")
+          PKG_LINE=$(grep "^package " "$MAIN_ACT")
+
+          sed "s|^package .*;|${PKG_LINE}|" android-template/MainActivity.java > "$PKG_DIR/MainActivity.java"
+          sed "s|^package .*;|${PKG_LINE}|" android-template/MediaPlaybackService.java > "$PKG_DIR/MediaPlaybackService.java"
+
+          if ! grep -q "androidx.media:media" android/app/build.gradle; then
+            sed -i '/dependencies {/a \    implementation "androidx.media:media:1.7.0"' android/app/build.gradle
+          fi
+
+          VERSION_NAME="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION_NAME" ] || [ "$VERSION_NAME" = "main" ]; then
+            VERSION_NAME="1.0.0"
+          fi
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          sed -i "s/versionCode 1/versionCode ${RUN_NUM}/g" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"${VERSION_NAME}\"/g" android/app/build.gradle
+
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${RUN_NUM}" >> "$GITHUB_OUTPUT"
+
+          npx cap sync android
+
+          rm -rf android/app/src/main/res/mipmap-*
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          rm -f android/app/src/main/res/values/ic_launcher_background.xml || true
+
+          rm -rf assets
+          mkdir -p assets
+
+          SRC=""
+          for c in "public/Localify.png" "public/Localify.jpg" "public/logo.png" "public/logo.jpg"; do
+            if [ -f "$c" ]; then SRC="$c"; break; fi
+          done
+          if [ -z "$SRC" ]; then
+            echo "::error::Source logo not found."
+            exit 1
+          fi
+
+          export SRC
+          python3 -c "
+          import os, subprocess, sys
+          src = os.environ['SRC']
+          try:
+              from PIL import Image
+          except ImportError:
+              subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'Pillow'])
+              from PIL import Image
+
+          img = Image.open(src).convert('RGBA')
+          w, h = img.size
+          side = min(w, h)
+          left, top = (w - side) // 2, (h - side) // 2
+          img = img.crop((left, top, left + side, top + side))
+
+          canvas_size = 1024
+          logo_size = int(canvas_size * 0.66)
+          img = img.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
+
+          canvas = Image.new('RGBA', (canvas_size, canvas_size), (18, 18, 18, 255))
+          offset = (canvas_size - logo_size) // 2
+          canvas.paste(img, (offset, offset), img)
+
+          canvas.save('assets/logo.png', format='PNG')
+          print(f'Prepared assets/logo.png from {src}')
+          "
+
+          rm -f assets/icon-only.png assets/icon-foreground.png assets/icon-background.png || true
+          echo "source_icon=${SRC}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate Capacitor Assets
+        run: |
+          npx capacitor-assets generate --android \
+            --iconBackgroundColor '#121212' \
+            --iconBackgroundColorDark '#121212' \
+            --splashBackgroundColor '#121212' \
+            --splashBackgroundColorDark '#121212'
+
+      - name: Create Adaptive Icon Resources
+        run: |
+          set -e
+          mkdir -p android/app/src/main/res/mipmap-anydpi-v26
+          mkdir -p android/app/src/main/res/values
+
+          echo '<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+
+          echo '<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+          echo '<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#121212</color>
+          </resources>' > android/app/src/main/res/values/ic_launcher_background.xml
+
+      - name: Verify Generated Icon Resources
+        id: verify_res
+        run: |
+          set -e
+          MISSING=0
+          for density in ldpi mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            for icon in ic_launcher.png ic_launcher_round.png; do
+              T="android/app/src/main/res/mipmap-${density}/${icon}"
+              [ -s "$T" ] || { echo "::error::Missing/empty: $T"; MISSING=1; }
+            done
+            F="android/app/src/main/res/mipmap-${density}/ic_launcher_foreground.png"
+            [ -s "$F" ] || { echo "::error::Missing foreground: $F"; MISSING=1; }
+          done
+          [ "$MISSING" -eq 0 ] || exit 1
+          echo "res_status=Passed" >> "$GITHUB_OUTPUT"
+
+      - name: Compile APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Verify Icon Inside Built APK
+        id: verify_apk
+        run: |
+          set -e
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          [ -f "$APK_PATH" ] || { echo "::error::APK not found"; exit 1; }
+          echo "apk_size=$(du -h "$APK_PATH" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          APK_ICONS=$(python3 -c "import zipfile; print('\n'.join(zipfile.ZipFile('$APK_PATH').namelist()))" | grep -E "mipmap-xxxhdpi.*ic_launcher_foreground\.png$" || true)
+          [ -n "$APK_ICONS" ] || { echo "::error::xxxhdpi foreground not in APK"; exit 1; }
+          echo "apk_status=Verified" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: localify-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Attach APK to Gitea Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_URL: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -e
+          APK_FILE="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          RELEASE_ID=$(curl -s -H "Authorization: token $GITEA_TOKEN" \
+            "$API_URL/repos/$REPO/releases/tags/$TAG" | python3 -c "import sys, json; print(json.load(sys.stdin).get('id', ''))")
+
+          if [ -z "$RELEASE_ID" ]; then
+            RELEASE_ID=$(curl -s -X POST \
+              -H "Authorization: token $GITEA_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "{\"tag_name\": \"$TAG\", \"name\": \"Localify $TAG\"}" \
+              "$API_URL/repos/$REPO/releases" | python3 -c "import sys, json; print(json.load(sys.stdin)['id'])")
+          fi
+
+          curl -s -f -X POST \
+            -H "Authorization: token $GITEA_TOKEN" \
+            -F "attachment=@${APK_FILE}" \
+            "$API_URL/repos/$REPO/releases/${RELEASE_ID}/assets?name=Localify-${TAG}.apk" > /dev/null

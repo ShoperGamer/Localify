@@ -29,6 +29,29 @@
     selectedPlaylist = created;
   }
 
+  function handleShufflePlayPlaylist(e: MouseEvent, playlistId: string) {
+    e.stopPropagation();
+    const shuffled = libraryStore.getShuffledPlaylistTracks(playlistId);
+    if (shuffled.length === 0) return;
+    if (!playerStore.isShuffle) {
+      playerStore.toggleShuffle();
+    }
+    playerStore.playFromList(shuffled, 0);
+  }
+
+  function handleShufflePlayList(list: Track[]) {
+    if (list.length === 0) return;
+    const shuffled = [...list];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    if (!playerStore.isShuffle) {
+      playerStore.toggleShuffle();
+    }
+    playerStore.playFromList(shuffled, 0);
+  }
+
   function toggleTrackSelection(trackId: string) {
     if (selectedTrackIds.includes(trackId)) {
       selectedTrackIds = selectedTrackIds.filter((id) => id !== trackId);
@@ -56,7 +79,6 @@
     exitSelectMode();
   }
 
-  // แก้ไข: เอา Generic <Track[]> ออกจาก $derived.by เพื่อป้องกันระบบ Crash
   let smartTracks = $derived.by(() => {
     if (activeSmartKey === 'mostPlayed') return libraryStore.mostPlayedTracks;
     if (activeSmartKey === 'recentlyPlayed') return libraryStore.recentlyPlayedTracks;
@@ -126,7 +148,7 @@
         {/each}
       </div>
 
-      <div class="flex items-center justify-between pt-1">
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
         <p class="text-xs font-semibold text-neutral-400">
           {activeSmartKey === 'mostPlayed'
             ? 'จัดอันดับจากจำนวนครั้งที่เปิดฟังจริง'
@@ -134,14 +156,25 @@
               ? 'เรียงจากเพลงที่เพิ่งเปิดฟังล่าสุด'
               : 'เพลงที่นำเข้าภายใน 7 วันที่ผ่านมา'}
         </p>
-        <button
-          type="button"
-          disabled={smartTracks.length === 0}
-          onclick={() => playerStore.playFromList(smartTracks, 0)}
-          class="rounded-full bg-[#1DB954] px-4 py-1.5 text-xs font-bold text-black disabled:opacity-40"
-        >
-          เล่นทั้งหมด
-        </button>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={smartTracks.length === 0}
+            onclick={() => handleShufflePlayList(smartTracks)}
+            class="flex items-center gap-1 rounded-full bg-[#282828] px-3 py-1.5 text-xs font-bold text-[#1DB954] hover:bg-neutral-700 disabled:opacity-40"
+          >
+            <Icons name="shuffle" size={14} />
+            <span>สุ่มเล่น</span>
+          </button>
+          <button
+            type="button"
+            disabled={smartTracks.length === 0}
+            onclick={() => playerStore.playFromList(smartTracks, 0)}
+            class="rounded-full bg-[#1DB954] px-4 py-1.5 text-xs font-bold text-black disabled:opacity-40"
+          >
+            เล่นทั้งหมด
+          </button>
+        </div>
       </div>
 
       {#if smartTracks.length === 0}
@@ -313,10 +346,12 @@
                       <p class="truncate text-sm font-semibold {isCurrent ? 'text-[#1DB954]' : 'text-white'}">
                         {track.title}
                       </p>
-                      <p class="truncate text-xs text-neutral-400">
-                        {track.artist} • {formatDuration(track.duration)}
+                      <p class="flex items-center gap-1 truncate text-xs text-neutral-400">
+                        <span class="truncate">{track.artist} • {formatDuration(track.duration)}</span>
                         {#if (track.playCount ?? 0) > 0}
-                          • ▶ {track.playCount}
+                          <span class="inline-flex shrink-0 items-center gap-0.5 text-[#1DB954]">
+                            • <Icons name="play" size={11} /> {track.playCount}
+                          </span>
                         {/if}
                       </p>
                     </div>
@@ -418,17 +453,38 @@
 
       <div class="grid grid-cols-2 gap-3 pt-2">
         {#each libraryStore.playlists as pl}
-          <button
-            type="button"
+          {@const plTracks = libraryStore.getPlaylistTracks(pl.id)}
+          <div
+            role="button"
+            tabindex="0"
             onclick={() => (selectedPlaylist = pl)}
-            class="rounded-2xl bg-[#181818] p-4 text-left hover:bg-[#282828] transition"
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                selectedPlaylist = pl;
+              }
+            }}
+            class="cursor-pointer rounded-2xl bg-[#181818] p-4 text-left hover:bg-[#282828] transition"
           >
-            <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-[#282828] text-[#1DB954]">
-              <Icons name="music" size={24} />
+            <div class="mb-3 flex items-center justify-between gap-2">
+              <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-[#282828] text-[#1DB954]">
+                <Icons name="music" size={24} />
+              </div>
+              {#if plTracks.length > 0}
+                <button
+                  type="button"
+                  title="สุ่มเล่นเพลย์ลิสต์นี้"
+                  aria-label="สุ่มเล่นเพลย์ลิสต์ {pl.name}"
+                  onclick={(e) => handleShufflePlayPlaylist(e, pl.id)}
+                  class="flex h-9 w-9 items-center justify-center rounded-full bg-[#1DB954] text-black shadow hover:scale-105 active:scale-95 transition"
+                >
+                  <Icons name="shuffle" size={16} />
+                </button>
+              {/if}
             </div>
             <p class="truncate text-sm font-bold text-white">{pl.name}</p>
-            <p class="text-xs text-neutral-400">{pl.trackIds.length} เพลง</p>
-          </button>
+            <p class="text-xs text-neutral-400">{plTracks.length} เพลง</p>
+          </div>
         {/each}
       </div>
     {:else if activeSection === 'artists'}

@@ -226,8 +226,8 @@
   class="hidden"
 />
 
-<div class="flex h-full w-full flex-col bg-[#121212] pt-[var(--safe-top)] pb-[var(--safe-bottom)]">
-  <header class="flex items-center justify-between gap-2 px-4 py-3.5">
+<div class="flex h-dvh w-full flex-col overflow-hidden bg-[#121212] pt-[var(--safe-top)] pb-[var(--safe-bottom)]">
+  <header class="flex shrink-0 items-center justify-between gap-2 px-4 py-3.5">
     <div class="flex min-w-0 items-center gap-2.5">
       {#if !logoError}
         <img
@@ -243,8 +243,8 @@
           class="h-9 w-9 shrink-0 rounded-full object-cover bg-[#181818] border border-neutral-800/80"
         />
       {:else}
-        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1DB954] text-black font-black">
-          ♪
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1DB954] text-black">
+          <Icons name="music" size={18} />
         </div>
       {/if}
       <div class="min-w-0">
@@ -287,7 +287,7 @@
   </header>
 
   {#if libraryStore.isImporting && libraryStore.importProgress}
-    <div class="mx-4 mb-2 rounded-xl bg-[#282828] px-4 py-2.5 text-xs">
+    <div class="mx-4 mb-2 shrink-0 rounded-xl bg-[#282828] px-4 py-2.5 text-xs">
       <div class="flex justify-between font-semibold text-[#1DB954]">
         <span>กำลังสแกนไฟล์เพลงและปกอัลบั้ม...</span>
         <span>{libraryStore.importProgress.processed}/{libraryStore.importProgress.total}</span>
@@ -296,7 +296,7 @@
     </div>
   {/if}
 
-  <main class="flex-1 overflow-y-auto px-4 pt-2">
+  <main class="min-h-0 flex-1 overflow-y-auto px-4 pt-2">
     {#if activeTab === 'home'}
       {#if libraryStore.tracks.length === 0}
         <div class="mt-12 rounded-3xl bg-[#181818] p-8 text-center space-y-4 border border-neutral-800">
@@ -382,7 +382,10 @@
                       {/if}
                     </div>
                     <p class="truncate text-xs font-bold text-white">{fav.title}</p>
-                    <p class="text-[10px] text-[#1DB954]">▶ {fav.playCount ?? 0} ครั้ง</p>
+                    <p class="mt-0.5 flex items-center gap-1 text-[10px] font-medium text-[#1DB954]">
+                      <Icons name="play" size={11} />
+                      <span>{fav.playCount ?? 0} ครั้ง</span>
+                    </p>
                   </button>
                 {/each}
               </div>
@@ -490,7 +493,7 @@
 
   <MiniPlayer />
 
-  <nav class="grid grid-cols-3 border-t border-neutral-800/80 bg-[#121212] py-2">
+  <nav class="grid shrink-0 grid-cols-3 border-t border-neutral-800/80 bg-[#121212] py-2">
     {#each [
       { id: 'home', label: 'หน้าแรก', icon: 'home' },
       { id: 'search', label: 'ค้นหา', icon: 'search' },

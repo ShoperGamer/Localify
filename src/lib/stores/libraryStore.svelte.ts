@@ -1,3 +1,4 @@
+// src/lib/stores/libraryStore.svelte.ts
 import { audioEngine } from '../audio/audioEngine';
 import { dbHelpers } from '../db/database';
 import { importAudioAndLyricsFiles, type ImportProgress } from '../services/metadataImporter';
@@ -138,6 +139,24 @@ class LibraryStore {
     return created;
   }
 
+  getPlaylistTracks(playlistId: string): Track[] {
+    const playlist = this.playlists.find((p) => p.id === playlistId);
+    if (!playlist) return [];
+    const trackMap = new Map(this.tracks.map((t) => [t.id, t]));
+    return playlist.trackIds
+      .map((id) => trackMap.get(id))
+      .filter((t): t is Track => Boolean(t));
+  }
+
+  getShuffledPlaylistTracks(playlistId: string): Track[] {
+    const list = [...this.getPlaylistTracks(playlistId)];
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    return list;
+  }
+
   async recordTrackPlay(trackId: string): Promise<void> {
     const updated = await dbHelpers.incrementPlayStats(trackId);
     if (!updated) return;
@@ -194,7 +213,9 @@ class LibraryStore {
     this.editingTrack = null;
   }
 
-  async importFiles(files: FileList | File[]): Promise<{ imported: number; skipped: number; duplicatesSkipped: number; lyricsMatched: number }> {
+  async importFiles(
+    files: FileList | File[]
+  ): Promise<{ imported: number; skipped: number; duplicatesSkipped: number; lyricsMatched: number }> {
     this.isImporting = true;
     this.importProgress = {
       processed: 0,

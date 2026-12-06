@@ -8,6 +8,18 @@
 
   let track = $derived(playerStore.currentTrack);
   let coverUrl = $derived(libraryStore.getCoverUrl(track));
+  let theme = $derived(playerStore.albumColors);
+  let progressPercent = $derived(
+    playerStore.duration > 0
+      ? Math.min(100, Math.max(0, (playerStore.currentTime / playerStore.duration) * 100))
+      : 0
+  );
+
+  $effect(() => {
+    if (track) {
+      playerStore.refreshAlbumColors(track);
+    }
+  });
 
   function formatTime(sec: number): string {
     if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -15,11 +27,22 @@
     const s = Math.floor(sec % 60);
     return `${m}:${s.toString().padStart(2, '0')}`;
   }
+
+  async function handleToggleLike() {
+    if (!track) return;
+    const nextLiked = !track.isLiked;
+    await libraryStore.toggleLike(track.id);
+    await playerStore.syncCurrentTrackMetadata({
+      id: track.id,
+      isLiked: nextLiked
+    });
+  }
 </script>
 
 {#if playerStore.isNowPlayingOpen && track}
   <div
-    class="fixed inset-0 z-40 flex flex-col justify-between bg-gradient-to-b from-[#282828] via-[#181818] to-[#121212] px-6 pt-[calc(var(--safe-top)+0.75rem)] pb-[calc(var(--safe-bottom)+1.25rem)]"
+    style="background-color: #121212; background-image: {theme.modalGradient};"
+    class="fixed inset-0 z-40 flex flex-col justify-between px-6 pt-[calc(var(--safe-top)+0.75rem)] pb-[calc(var(--safe-bottom)+1.25rem)]"
   >
     <!-- Top Header -->
     <div class="flex items-center justify-between">
@@ -32,7 +55,7 @@
       </button>
 
       <div class="text-center">
-        <p class="text-[11px] uppercase tracking-widest text-neutral-400">
+        <p class="text-[11px] uppercase tracking-widest text-neutral-300/80">
           Localify • ฟังไปแล้ว {track.playCount ?? 0} ครั้ง
         </p>
         <p class="max-w-[165px] truncate text-xs font-semibold text-white">{track.album}</p>
@@ -43,7 +66,7 @@
           type="button"
           title="แก้ไขข้อมูลเพลงและปก"
           onclick={() => libraryStore.openMetadataEditor(track)}
-          class="rounded-full p-2 text-neutral-300 hover:bg-white/10 hover:text-white"
+          class="rounded-full p-2 text-neutral-200 hover:bg-white/10 hover:text-white"
         >
           <Icons name="edit" size={19} />
         </button>
@@ -51,7 +74,7 @@
           type="button"
           title="ลบเพลงนี้ออกจากคลัง"
           onclick={() => libraryStore.requestDeleteTrack(track)}
-          class="rounded-full p-2 text-neutral-300 hover:bg-red-500/20 hover:text-red-400"
+          class="rounded-full p-2 text-neutral-200 hover:bg-red-500/20 hover:text-red-400"
         >
           <Icons name="trash" size={19} />
         </button>
@@ -59,8 +82,11 @@
           type="button"
           title="Equalizer, Speed & Pitch"
           onclick={() => (playerStore.isEQModalOpen = !playerStore.isEQModalOpen)}
-          class="rounded-full p-2 {playerStore.isEQModalOpen
-            ? 'bg-[#1DB954] text-black'
+          style={playerStore.isEQModalOpen
+            ? `background-color: ${theme.accentHex}; color: #000000;`
+            : ''}
+          class="rounded-full p-2 transition {playerStore.isEQModalOpen
+            ? ''
             : 'text-white hover:bg-white/10'}"
         >
           <Icons name="sliders" size={20} />
@@ -71,13 +97,14 @@
     <!-- Center Artwork / Lyrics / Audio FX Panel -->
     <div class="my-3 flex flex-1 flex-col items-center justify-center overflow-hidden">
       {#if playerStore.isEQModalOpen}
-        <div class="w-full max-h-full overflow-y-auto rounded-2xl bg-[#181818] p-4 space-y-5 border border-neutral-800">
+        <div class="w-full max-h-full overflow-y-auto rounded-2xl bg-[#181818]/95 p-4 space-y-5 border border-neutral-800">
           <div class="flex items-center justify-between">
             <h3 class="text-sm font-bold text-white">DSP Audio FX, Speed & Pitch</h3>
             <button
               type="button"
               onclick={() => (playerStore.isEQModalOpen = false)}
-              class="text-xs font-semibold text-[#1DB954]"
+              style="color: {theme.accentHex};"
+              class="text-xs font-semibold"
             >
               เสร็จสิ้น
             </button>
@@ -89,7 +116,8 @@
               <button
                 type="button"
                 onclick={() => playerStore.resetSpeedAndPitch()}
-                class="text-[11px] font-semibold text-[#1DB954]"
+                style="color: {theme.accentHex};"
+                class="text-[11px] font-semibold"
               >
                 รีเซ็ตค่าปกติ
               </button>
@@ -98,7 +126,9 @@
             <div>
               <div class="flex justify-between text-xs mb-1">
                 <span class="text-neutral-300">ความเร็ว (Speed)</span>
-                <span class="font-mono font-bold text-[#1DB954]">{playerStore.playbackSpeed.toFixed(2)}x</span>
+                <span style="color: {theme.accentHex};" class="font-mono font-bold">
+                  {playerStore.playbackSpeed.toFixed(2)}x
+                </span>
               </div>
               <input
                 type="range"
@@ -106,7 +136,9 @@
                 max="2.0"
                 step="0.05"
                 value={playerStore.playbackSpeed}
-                oninput={(e) => playerStore.setPlaybackSpeed(Number((e.currentTarget as HTMLInputElement).value))}
+                oninput={(e) =>
+                  playerStore.setPlaybackSpeed(Number((e.currentTarget as HTMLInputElement).value))}
+                style="accent-color: {theme.accentHex};"
                 class="w-full"
               />
             </div>
@@ -114,8 +146,10 @@
             <div>
               <div class="flex justify-between text-xs mb-1">
                 <span class="text-neutral-300">คีย์เสียง (Pitch Semitones)</span>
-                <span class="font-mono font-bold text-[#1DB954]">
-                  {playerStore.pitchSemitones > 0 ? `+${playerStore.pitchSemitones}` : playerStore.pitchSemitones} คีย์
+                <span style="color: {theme.accentHex};" class="font-mono font-bold">
+                  {playerStore.pitchSemitones > 0
+                    ? `+${playerStore.pitchSemitones}`
+                    : playerStore.pitchSemitones} คีย์
                 </span>
               </div>
               <input
@@ -124,18 +158,25 @@
                 max="6"
                 step="1"
                 value={playerStore.pitchSemitones}
-                oninput={(e) => playerStore.setPitchSemitones(Number((e.currentTarget as HTMLInputElement).value))}
+                oninput={(e) =>
+                  playerStore.setPitchSemitones(Number((e.currentTarget as HTMLInputElement).value))}
+                style="accent-color: {theme.accentHex};"
                 class="w-full"
               />
             </div>
 
             <div class="flex items-center justify-between pt-1">
-              <span class="text-[11px] text-neutral-400">ล็อกคีย์คงที่เมื่อเร่งความเร็ว (Preserve Pitch)</span>
+              <span class="text-[11px] text-neutral-400">
+                ล็อกคีย์คงที่เมื่อเร่งความเร็ว (Preserve Pitch)
+              </span>
               <button
                 type="button"
                 onclick={() => playerStore.togglePreservePitch()}
-                class="rounded-full px-3 py-1 text-[11px] font-bold {playerStore.preservePitch
-                  ? 'bg-[#1DB954] text-black'
+                style={playerStore.preservePitch
+                  ? `background-color: ${theme.accentHex}; color: #000000;`
+                  : ''}
+                class="rounded-full px-3 py-1 text-[11px] font-bold transition {playerStore.preservePitch
+                  ? ''
                   : 'bg-[#282828] text-neutral-300'}"
               >
                 {playerStore.preservePitch ? 'เปิดอยู่' : 'ปิด (สไตล์แผ่นเสียง)'}
@@ -150,8 +191,11 @@
                 <button
                   type="button"
                   onclick={() => playerStore.selectEQPreset(preset.name)}
+                  style={playerStore.eqPresetName === preset.name
+                    ? `background-color: ${theme.accentHex}; color: #000000;`
+                    : ''}
                   class="rounded-full px-3 py-1 text-xs font-semibold transition {playerStore.eqPresetName === preset.name
-                    ? 'bg-[#1DB954] text-black'
+                    ? ''
                     : 'bg-[#282828] text-neutral-300'}"
                 >
                   {preset.name}
@@ -169,10 +213,15 @@
                     max="12"
                     step="1"
                     value={playerStore.eqGains[i]}
-                    oninput={(e) => playerStore.updateEQBand(i, Number((e.currentTarget as HTMLInputElement).value))}
+                    oninput={(e) =>
+                      playerStore.updateEQBand(i, Number((e.currentTarget as HTMLInputElement).value))}
+                    style="accent-color: {theme.accentHex};"
                     class="flex-1"
                   />
-                  <span class="w-10 text-right text-xs font-mono text-[#1DB954]">
+                  <span
+                    style="color: {theme.accentHex};"
+                    class="w-10 text-right text-xs font-mono"
+                  >
                     {playerStore.eqGains[i] > 0 ? `+${playerStore.eqGains[i]}` : playerStore.eqGains[i]}dB
                   </span>
                 </div>
@@ -183,7 +232,7 @@
           <div class="pt-2 border-t border-neutral-800">
             <div class="flex justify-between text-xs mb-1">
               <span class="text-neutral-300 font-medium">Crossfade (เล่นต่อเนื่องไร้รอยต่อ)</span>
-              <span class="text-[#1DB954] font-semibold">
+              <span style="color: {theme.accentHex};" class="font-semibold">
                 {playerStore.crossfadeSeconds === 0 ? 'ปิด' : `${playerStore.crossfadeSeconds} วินาที`}
               </span>
             </div>
@@ -193,7 +242,9 @@
               max="12"
               step="1"
               value={playerStore.crossfadeSeconds}
-              oninput={(e) => playerStore.setCrossfade(Number((e.currentTarget as HTMLInputElement).value))}
+              oninput={(e) =>
+                playerStore.setCrossfade(Number((e.currentTarget as HTMLInputElement).value))}
+              style="accent-color: {theme.accentHex};"
               class="w-full"
             />
           </div>
@@ -204,7 +255,9 @@
                 <Icons name="clock" size={15} /> ตั้งเวลาปิดเพลง (Sleep Timer)
               </span>
               {#if playerStore.sleepRemainingSec > 0}
-                <span class="text-[#1DB954] font-mono">{formatTime(playerStore.sleepRemainingSec)}</span>
+                <span style="color: {theme.accentHex};" class="font-mono">
+                  {formatTime(playerStore.sleepRemainingSec)}
+                </span>
               {/if}
             </div>
             <div class="grid grid-cols-3 gap-1.5">
@@ -219,9 +272,14 @@
                 <button
                   type="button"
                   onclick={() =>
-                    playerStore.setSleepTimer(opt.id as 'off' | '15m' | '30m' | '45m' | '60m' | 'eot')}
-                  class="rounded-lg py-1.5 text-xs font-medium {playerStore.sleepTimerMode === opt.id
-                    ? 'bg-[#1DB954] text-black font-bold'
+                    playerStore.setSleepTimer(
+                      opt.id as 'off' | '15m' | '30m' | '45m' | '60m' | 'eot'
+                    )}
+                  style={playerStore.sleepTimerMode === opt.id
+                    ? `background-color: ${theme.accentHex}; color: #000000;`
+                    : ''}
+                  class="rounded-lg py-1.5 text-xs font-medium transition {playerStore.sleepTimerMode === opt.id
+                    ? 'font-bold'
                     : 'bg-[#282828] text-neutral-300'}"
                 >
                   {opt.label}
@@ -239,7 +297,10 @@
         </div>
       {:else}
         <div class="flex w-full max-w-[310px] flex-col items-center gap-3">
-          <div class="relative aspect-square w-full overflow-hidden rounded-2xl bg-[#181818] shadow-2xl flex items-center justify-center">
+          <div
+            style="box-shadow: 0 20px 50px -12px {theme.glowRgba};"
+            class="relative aspect-square w-full overflow-hidden rounded-2xl bg-[#181818] shadow-2xl flex items-center justify-center transition-shadow duration-500"
+          >
             {#if coverUrl}
               <img src={coverUrl} alt={track.title} class="h-full w-full object-cover" />
             {:else}
@@ -249,13 +310,21 @@
             {#if playerStore.karaokeMode || playerStore.playbackSpeed !== 1 || playerStore.pitchSemitones !== 0}
               <div class="absolute bottom-2.5 left-2.5 flex flex-wrap gap-1.5">
                 {#if playerStore.karaokeMode}
-                  <span class="rounded-full bg-[#1DB954] px-2.5 py-0.5 text-[10px] font-extrabold text-black shadow">
+                  <span
+                    style="background-color: {theme.accentHex};"
+                    class="rounded-full px-2.5 py-0.5 text-[10px] font-extrabold text-black shadow"
+                  >
                     KARAOKE
                   </span>
                 {/if}
                 {#if playerStore.playbackSpeed !== 1 || playerStore.pitchSemitones !== 0}
-                  <span class="rounded-full bg-black/80 px-2.5 py-0.5 text-[10px] font-mono font-bold text-[#1DB954] border border-[#1DB954]/40">
-                    {playerStore.playbackSpeed}x • {playerStore.pitchSemitones >= 0 ? `+${playerStore.pitchSemitones}` : playerStore.pitchSemitones}st
+                  <span
+                    style="color: {theme.accentHex}; border-color: rgba({theme.r}, {theme.g}, {theme.b}, 0.45);"
+                    class="rounded-full bg-black/80 px-2.5 py-0.5 text-[10px] font-mono font-bold border"
+                  >
+                    {playerStore.playbackSpeed}x • {playerStore.pitchSemitones >= 0
+                      ? `+${playerStore.pitchSemitones}`
+                      : playerStore.pitchSemitones}st
                   </span>
                 {/if}
               </div>
@@ -276,8 +345,9 @@
         </div>
         <button
           type="button"
-          onclick={() => libraryStore.toggleLike(track.id)}
-          class="p-2 {track.isLiked ? 'text-[#1DB954]' : 'text-neutral-300'}"
+          onclick={handleToggleLike}
+          style={track.isLiked ? `color: ${theme.accentHex};` : ''}
+          class="p-2 transition active:scale-90 {track.isLiked ? '' : 'text-neutral-300'}"
         >
           <Icons name={track.isLiked ? 'heart' : 'heart-outline'} size={26} />
         </button>
@@ -291,7 +361,8 @@
           step="0.1"
           value={playerStore.currentTime}
           oninput={(e) => playerStore.seek(Number((e.currentTarget as HTMLInputElement).value))}
-          class="w-full"
+          style="accent-color: {theme.accentHex}; background: linear-gradient(to right, {theme.accentHex} {progressPercent}%, rgba(255, 255, 255, 0.2) {progressPercent}%);"
+          class="h-1.5 w-full cursor-pointer appearance-none rounded-lg"
         />
         <div class="mt-1 flex justify-between text-xs font-mono text-neutral-400">
           <span>{formatTime(playerStore.currentTime)}</span>
@@ -303,7 +374,8 @@
         <button
           type="button"
           onclick={() => playerStore.toggleShuffle()}
-          class="p-2 {playerStore.isShuffle ? 'text-[#1DB954]' : 'text-neutral-400'}"
+          style={playerStore.isShuffle ? `color: ${theme.accentHex};` : ''}
+          class="p-2 transition {playerStore.isShuffle ? '' : 'text-neutral-400'}"
         >
           <Icons name="shuffle" size={22} />
         </button>
@@ -315,7 +387,8 @@
         <button
           type="button"
           onclick={() => playerStore.togglePlay()}
-          class="flex h-16 w-16 items-center justify-center rounded-full bg-[#1DB954] text-black shadow-lg active:scale-95 transition"
+          style="background-color: {theme.accentHex}; box-shadow: 0 8px 24px {theme.glowRgba};"
+          class="flex h-16 w-16 items-center justify-center rounded-full text-black shadow-lg active:scale-95 transition"
         >
           <Icons name={playerStore.isPlaying ? 'pause' : 'play'} size={32} />
         </button>
@@ -327,11 +400,17 @@
         <button
           type="button"
           onclick={() => playerStore.cycleRepeatMode()}
-          class="relative p-2 {playerStore.repeatMode !== 'off' ? 'text-[#1DB954]' : 'text-neutral-400'}"
+          style={playerStore.repeatMode !== 'off' ? `color: ${theme.accentHex};` : ''}
+          class="relative p-2 transition {playerStore.repeatMode !== 'off' ? '' : 'text-neutral-400'}"
         >
           <Icons name="repeat" size={22} />
           {#if playerStore.repeatMode === 'one'}
-            <span class="absolute right-1 top-1 rounded-full bg-[#1DB954] px-1 text-[9px] font-bold text-black">1</span>
+            <span
+              style="background-color: {theme.accentHex};"
+              class="absolute right-1 top-1 rounded-full px-1 text-[9px] font-bold text-black"
+            >
+              1
+            </span>
           {/if}
         </button>
       </div>
@@ -343,8 +422,11 @@
             playerStore.isEQModalOpen = false;
             playerStore.isLyricsVisible = !playerStore.isLyricsVisible;
           }}
-          class="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold {playerStore.isLyricsVisible
-            ? 'bg-[#1DB954] text-black'
+          style={playerStore.isLyricsVisible
+            ? `background-color: ${theme.accentHex}; color: #000000;`
+            : ''}
+          class="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition {playerStore.isLyricsVisible
+            ? ''
             : 'bg-[#282828] text-neutral-300'}"
         >
           <Icons name="lyrics" size={15} /> เนื้อเพลง
@@ -353,8 +435,11 @@
         <button
           type="button"
           onclick={() => playerStore.toggleKaraokeMode()}
-          class="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold {playerStore.karaokeMode
-            ? 'bg-[#1DB954] text-black'
+          style={playerStore.karaokeMode
+            ? `background-color: ${theme.accentHex}; color: #000000;`
+            : ''}
+          class="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition {playerStore.karaokeMode
+            ? ''
             : 'bg-[#282828] text-neutral-300'}"
         >
           <Icons name="mic-off" size={15} /> ตัดเสียงร้อง
@@ -363,8 +448,11 @@
         <button
           type="button"
           onclick={() => playerStore.cycleVisualizerMode()}
-          class="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold {playerStore.visualizerMode !== 'off'
-            ? 'bg-[#1DB954]/20 text-[#1DB954] border border-[#1DB954]/40'
+          style={playerStore.visualizerMode !== 'off'
+            ? `background-color: rgba(${theme.r}, ${theme.g}, ${theme.b}, 0.2); color: ${theme.accentHex}; border: 1px solid rgba(${theme.r}, ${theme.g}, ${theme.b}, 0.45);`
+            : ''}
+          class="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition {playerStore.visualizerMode !== 'off'
+            ? ''
             : 'bg-[#282828] text-neutral-400'}"
         >
           <Icons name="wave" size={15} />

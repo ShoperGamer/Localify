@@ -1,4 +1,3 @@
-// src/lib/services/mediaSessionSync.ts
 import { registerPlugin, Capacitor } from '@capacitor/core';
 import { playerStore } from '../stores/playerStore.svelte';
 import { libraryStore } from '../stores/libraryStore.svelte';
@@ -20,18 +19,38 @@ interface LocalifyMediaPlugin {
 
 const LocalifyMedia = registerPlugin<LocalifyMediaPlugin>('LocalifyMedia');
 
-let lastSentTrackId = '';
+let lastSentSignature = '';
+let cachedResizedBase64 = '';
 
-async function blobUrlToBase64(url: string | null | undefined): Promise<string> {
+async function coverUrlToNotificationJpeg(url: string | null | undefined): Promise<string> {
   if (!url) return '';
   try {
-    const res = await fetch(url);
-    const blob = await res.blob();
     return await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(blob);
+      const img = new Image();
+      if (/^https?:\/\//i.test(url)) {
+        img.crossOrigin = 'anonymous';
+      }
+
+      img.onload = () => {
+        try {
+          const size = 256;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return resolve('');
+
+          ctx.fillStyle = '#121212';
+          ctx.fillRect(0, 0, size, size);
+          ctx.drawImage(img, 0, 0, size, size);
+          resolve(canvas.toDataURL('image/jpeg', 0.85));
+        } catch {
+          resolve('');
+        }
+      };
+
+      img.onerror = () => resolve('');
+      img.src = url;
     });
   } catch {
     return '';
@@ -43,7 +62,8 @@ export async function pushRealtimeMediaState() {
   const track = store.currentTrack;
 
   if (!track) {
-    lastSentTrackId = '';
+    lastSentSignature = '';
+    cachedResizedBase64 = '';
     if (Capacitor.isNativePlatform()) {
       await LocalifyMedia.stopPlayback().catch(() => {});
     }
@@ -56,15 +76,13 @@ export async function pushRealtimeMediaState() {
   const durationSec = Number(store.duration ?? track.duration ?? 0);
   const playbackRate = Number(store.playbackRate ?? store.speed ?? 1) || 1;
 
-  const isTrackChanged = trackId !== lastSentTrackId;
-  let coverBase64ToSend = '';
+  const coverUrl = libraryStore.getCoverUrl(track) || '';
+  const signature = `${trackId}::${coverUrl}`;
+  const isMediaChanged = signature !== lastSentSignature;
 
-  if (isTrackChanged) {
-    lastSentTrackId = trackId;
-    if (Capacitor.isNativePlatform()) {
-      const coverUrl = libraryStore.getCoverUrl(track);
-      coverBase64ToSend = await blobUrlToBase64(coverUrl);
-    }
+  if (isMediaChanged) {
+    lastSentSignature = signature;
+    cachedResizedBase64 = await coverUrlToNotificationJpeg(coverUrl);
   }
 
   if (Capacitor.isNativePlatform()) {
@@ -73,7 +91,7 @@ export async function pushRealtimeMediaState() {
       title: track.title || 'Localify',
       artist: track.artist || 'Unknown Artist',
       album: track.album || 'Localify',
-      coverBase64: coverBase64ToSend,
+      coverBase64: cachedResizedBase64,
       isPlaying,
       positionMs: Math.round(currentTimeSec * 1000),
       durationMs: Math.round(durationSec * 1000),
@@ -82,13 +100,15 @@ export async function pushRealtimeMediaState() {
   }
 
   if ('mediaSession' in navigator) {
-    if (isTrackChanged) {
-      const coverUrl = libraryStore.getCoverUrl(track);
+    if (isMediaChanged) {
+      const artworkSrc = cachedResizedBase64 || coverUrl;
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title || 'Localify',
         artist: track.artist || 'Unknown Artist',
         album: track.album || 'Localify',
-        artwork: coverUrl ? [{ src: coverUrl, sizes: '512x512', type: 'image/png' }] : []
+        artwork: artworkSrc
+          ? [{ src: artworkSrc, sizes: '256x256', type: 'image/jpeg' }]
+          : []
       });
     }
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
@@ -149,7 +169,9 @@ export function bindLockScreenControls() {
     );
     navigator.mediaSession.setActionHandler('seekto', (details) => {
       if (details.seekTime != null) {
-        handleAction(new CustomEvent('', { detail: { action: 'seek', positionMs: details.seekTime * 1000 } }));
+        handleAction(
+          new CustomEvent('', { detail: { action: 'seek', positionMs: details.seekTime * 1000 } })
+        );
       }
     });
   }

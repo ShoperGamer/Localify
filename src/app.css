@@ -1,43 +1,37 @@
 @import "tailwindcss";
 
 :root {
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --theme-primary: #1db954;
+  --theme-gradient-top: rgba(29, 185, 84, 0.35);
+  --theme-rgb: 29, 185, 84;
 }
 
-* {
-  -webkit-tap-highlight-color: transparent;
-  box-sizing: border-box;
-}
-
-html,
-body,
-#app {
-  height: 100%;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  background-color: #121212;
+body {
+  background-color: #09090b;
   color: #ffffff;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
-/* Custom Scrollbar */
-::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: #333333;
-  border-radius: 9999px;
+/* คลาสสีธีมแบบไดนามิกสำหรับปุ่มควบคุม ไอคอน และแถบสถานะ */
+.theme-bg {
+  background-color: var(--theme-primary) !important;
 }
 
-/* Range Input Styling */
-input[type="range"] {
-  accent-color: #1db954;
-  cursor: pointer;
+.theme-text {
+  color: var(--theme-primary) !important;
+}
+
+.theme-border {
+  border-color: var(--theme-primary) !important;
+}
+
+.theme-pill-active {
+  border-color: var(--theme-primary) !important;
+  color: var(--theme-primary) !important;
+  background-color: rgba(var(--theme-rgb), 0.15) !important;
+}
+
+input[type="range"].theme-slider {
+  accent-color: var(--theme-primary);
 }

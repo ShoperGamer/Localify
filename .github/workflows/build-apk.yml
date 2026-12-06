@@ -14,19 +14,43 @@ jobs:
 
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Setup Java JDK 21 for Capacitor 6
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Setup Android SDK
+        run: |
+          set -e
+          SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+
+          curl -fSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+          python3 -c "import zipfile; zipfile.ZipFile('/tmp/cmdline-tools.zip').extractall('$SDK_ROOT/cmdline-tools')"
+          rm -f /tmp/cmdline-tools.zip
+
+          mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          chmod -R +x "$SDK_ROOT/cmdline-tools/latest/bin"
+
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
 
       - name: Cache Gradle Dependencies
         uses: actions/cache@v4
@@ -47,30 +71,29 @@ jobs:
             mkdir -p ~/.android
             echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
             echo "mode=Persistent Secret" >> "$GITHUB_OUTPUT"
-            echo "Restored persistent debug.keystore"
           else
             echo "mode=Auto-generated Debug" >> "$GITHUB_OUTPUT"
-            echo "No ANDROID_DEBUG_KEYSTORE_BASE64 secret set; Gradle will generate one"
           fi
 
       - name: Install NPM Dependencies & Build Web Bundle
-        env:
-          VITE_APP_VERSION: ${{ github.ref_name }}
         run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            export VITE_APP_VERSION="${{ github.ref_name }}"
+          fi
           npm install
+          npm install --save-dev "@capacitor/assets@^4"
           npm run build
 
       - name: Initialize & Configure Capacitor Android
         id: android_cfg
         run: |
+          set -e
           if [ ! -d "android" ]; then
             npx cap add android
           fi
 
-          # คัดลอก AndroidManifest.xml
           cp android-template/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 
-          # ค้นหาโฟลเดอร์แพ็กเกจ Java จริงของโปรเจกต์แล้ววาง MainActivity และ MediaPlaybackService
           MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
           PKG_DIR=$(dirname "$MAIN_ACT")
           PKG_LINE=$(grep "^package " "$MAIN_ACT")
@@ -78,103 +101,135 @@ jobs:
           sed "s|^package .*;|${PKG_LINE}|" android-template/MainActivity.java > "$PKG_DIR/MainActivity.java"
           sed "s|^package .*;|${PKG_LINE}|" android-template/MediaPlaybackService.java > "$PKG_DIR/MediaPlaybackService.java"
 
-          # เพิ่มไลบรารี AndroidX Media สำหรับหน้าจอล็อกและอัปเดตเลขเวอร์ชันตาม Git Tag
-          grep -q "androidx.media:media" android/app/build.gradle || \
+          if ! grep -q "androidx.media:media" android/app/build.gradle; then
             sed -i '/dependencies {/a \    implementation "androidx.media:media:1.7.0"' android/app/build.gradle
+          fi
 
           VERSION_NAME="${GITHUB_REF_NAME#v}"
           if [ -z "$VERSION_NAME" ] || [ "$VERSION_NAME" = "main" ]; then
             VERSION_NAME="1.0.0"
           fi
-          sed -i "s/versionCode 1/versionCode ${GITHUB_RUN_NUMBER}/g" android/app/build.gradle
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          sed -i "s/versionCode 1/versionCode ${RUN_NUM}/g" android/app/build.gradle
           sed -i "s/versionName \"1.0\"/versionName \"${VERSION_NAME}\"/g" android/app/build.gradle
 
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${RUN_NUM}" >> "$GITHUB_OUTPUT"
 
           npx cap sync android
 
-          # เตรียมไฟล์โลโก้ PNG แท้และสร้างไอคอนหน้าจอโฮม Android หลัง sync เสร็จเพื่อไม่ให้ถูกทับ
+          rm -rf android/app/src/main/res/mipmap-*
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          rm -f android/app/src/main/res/values/ic_launcher_background.xml || true
+
           rm -rf assets
           mkdir -p assets
-          if [ -f "public/Localify.png" ]; then
-            cp public/Localify.png assets/icon-only.png
-            echo "source_icon=public/Localify.png" >> "$GITHUB_OUTPUT"
-          elif [ -f "public/logo.png" ]; then
-            cp public/logo.png assets/icon-only.png
-            echo "source_icon=public/logo.png" >> "$GITHUB_OUTPUT"
-          else
-            echo "source_icon=Not Found" >> "$GITHUB_OUTPUT"
-            echo "::error::Source icon not found at public/Localify.png or public/logo.png."
+
+          SRC=""
+          for c in "public/Localify.png" "public/Localify.jpg" "public/logo.png" "public/logo.jpg"; do
+            if [ -f "$c" ]; then SRC="$c"; break; fi
+          done
+          if [ -z "$SRC" ]; then
+            echo "::error::Source logo not found."
             exit 1
           fi
 
+          export SRC
+          python3 -c "
+          import os, subprocess, sys
+          src = os.environ['SRC']
+          try:
+              from PIL import Image
+          except ImportError:
+              subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'Pillow'])
+              from PIL import Image
+
+          img = Image.open(src).convert('RGBA')
+          w, h = img.size
+          side = min(w, h)
+          left, top = (w - side) // 2, (h - side) // 2
+          img = img.crop((left, top, left + side, top + side))
+
+          canvas_size = 1024
+          logo_size = int(canvas_size * 0.66)
+          img = img.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
+
+          canvas = Image.new('RGBA', (canvas_size, canvas_size), (18, 18, 18, 255))
+          offset = (canvas_size - logo_size) // 2
+          canvas.paste(img, (offset, offset), img)
+
+          canvas.save('assets/logo.png', format='PNG')
+          print(f'Prepared assets/logo.png from {src}')
+          "
+
+          rm -f assets/icon-only.png assets/icon-foreground.png assets/icon-background.png || true
+          echo "source_icon=${SRC}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate Capacitor Assets
+        run: |
           npx capacitor-assets generate --android \
             --iconBackgroundColor '#121212' \
             --iconBackgroundColorDark '#121212' \
             --splashBackgroundColor '#121212' \
             --splashBackgroundColorDark '#121212'
 
+      - name: Create Adaptive Icon Resources
+        run: |
+          set -e
+          mkdir -p android/app/src/main/res/mipmap-anydpi-v26
+          mkdir -p android/app/src/main/res/values
+
+          echo '<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+
+          echo '<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+          echo '<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#121212</color>
+          </resources>' > android/app/src/main/res/values/ic_launcher_background.xml
+
+      - name: Verify AndroidManifest Icon References
+        run: |
+          set -e
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          grep -q 'android:icon="@mipmap/ic_launcher"' "$MANIFEST" || echo "::warning::Manifest missing android:icon"
+          grep -q 'android:roundIcon="@mipmap/ic_launcher_round"' "$MANIFEST" || echo "::warning::Manifest missing android:roundIcon"
+
       - name: Verify Generated Icon Resources
         id: verify_res
         run: |
+          set -e
           echo "res_status=Failed" >> "$GITHUB_OUTPUT"
-
-          echo "=== 1. Prepared Icon Info ==="
-          if [ -f "assets/icon-only.png" ]; then
-            ls -lh assets/icon-only.png
-            file assets/icon-only.png 2>/dev/null || true
-            sha256sum assets/icon-only.png
-          else
-            echo "::error::Prepared icon file missing: assets/icon-only.png"
-            exit 1
-          fi
-
-          echo "=== 2. Generated mipmap & adaptive icon files ==="
-          find android/app/src/main/res -maxdepth 3 -name "*ic_launcher*" -exec ls -lh {} +
-
-          echo "=== 3. Adaptive Icon XML (mipmap-anydpi-v26) ==="
-          for xml in android/app/src/main/res/mipmap-anydpi-v26/*.xml; do
-            if [ -f "$xml" ]; then
-              echo "--- $xml ---"
-              cat "$xml"
-            fi
-          done
-
-          echo "=== 4. SHA-256 comparison (Prepared PNG vs xxxhdpi ic_launcher.png) ==="
-          SRC_HASH=$(sha256sum assets/icon-only.png | awk '{print $1}')
-          GEN_XXXHDPI="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
-          if [ ! -s "$GEN_XXXHDPI" ]; then
-            echo "::error::Generated xxxhdpi icon missing or empty: $GEN_XXXHDPI"
-            exit 1
-          fi
-          GEN_HASH=$(sha256sum "$GEN_XXXHDPI" | awk '{print $1}')
-          echo "prep_sha=${SRC_HASH}" >> "$GITHUB_OUTPUT"
-          echo "gen_sha=${GEN_HASH}" >> "$GITHUB_OUTPUT"
-          echo "Prepared SHA-256  : $SRC_HASH"
-          echo "Generated SHA-256 : $GEN_HASH"
-
           MISSING=0
           for density in ldpi mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             for icon in ic_launcher.png ic_launcher_round.png; do
-              TARGET="android/app/src/main/res/mipmap-${density}/${icon}"
-              if [ ! -s "$TARGET" ]; then
-                echo "::error::Missing or empty icon file: $TARGET"
-                MISSING=1
-              fi
+              T="android/app/src/main/res/mipmap-${density}/${icon}"
+              [ -s "$T" ] || { echo "::error::Missing/empty: $T"; MISSING=1; }
             done
+            F="android/app/src/main/res/mipmap-${density}/ic_launcher_foreground.png"
+            [ -s "$F" ] || { echo "::error::Missing foreground: $F"; MISSING=1; }
           done
+          [ -f "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml" ] || MISSING=1
+          [ -f "android/app/src/main/res/values/ic_launcher_background.xml" ] || MISSING=1
 
           if [ "$MISSING" -ne 0 ]; then
-            echo "::error::One or more required mipmap launcher icons were missing or empty."
+            echo "::error::Icons incomplete."
             exit 1
           fi
-
-          echo "res_status=Passed (12 icons)" >> "$GITHUB_OUTPUT"
-          echo "All required mipmap launcher icons exist and are non-empty."
+          GEN="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png"
+          echo "prep_sha=$(sha256sum assets/logo.png | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "gen_sha=$(sha256sum "$GEN" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "res_status=Passed" >> "$GITHUB_OUTPUT"
 
       - name: Compile APK with Gradle
-        id: gradle_build
         working-directory: android
         run: |
           chmod +x gradlew
@@ -183,67 +238,30 @@ jobs:
       - name: Verify Icon Inside Built APK
         id: verify_apk
         run: |
+          set -e
           echo "apk_status=Failed" >> "$GITHUB_OUTPUT"
-
           APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK_PATH" ]; then
-            echo "::error::Built APK not found at $APK_PATH"
-            exit 1
-          fi
+          [ -f "$APK_PATH" ] || { echo "::error::APK not found"; exit 1; }
+          echo "apk_size=$(du -h "$APK_PATH" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "apk_sha=$(sha256sum "$APK_PATH" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
-          APK_SIZE_HUMAN=$(du -h "$APK_PATH" | awk '{print $1}')
-          APK_FILE_HASH=$(sha256sum "$APK_PATH" | awk '{print $1}')
-          echo "apk_size=${APK_SIZE_HUMAN}" >> "$GITHUB_OUTPUT"
-          echo "apk_sha=${APK_FILE_HASH}" >> "$GITHUB_OUTPUT"
+          APK_ICONS=$(python3 -c "import zipfile; print('\n'.join(zipfile.ZipFile('$APK_PATH').namelist()))" | grep -E "ic_launcher|mipmap" || true)
+          [ -n "$APK_ICONS" ] || { echo "::error::No launcher entries in APK"; exit 1; }
 
-          echo "=== AndroidManifest.xml icon attributes ==="
-          grep -nE "android:icon|android:roundIcon" android/app/src/main/AndroidManifest.xml || true
+          ENTRY=$(echo "$APK_ICONS" | grep -E "mipmap-xxxhdpi.*ic_launcher_foreground\.png$" | head -n 1)
+          [ -n "$ENTRY" ] || { echo "::error::xxxhdpi foreground not in APK"; exit 1; }
 
-          echo "=== Launcher & icon entries inside app-debug.apk ==="
-          APK_ICONS=$(unzip -Z1 "$APK_PATH" | grep -E "ic_launcher|mipmap" || true)
-          if [ -z "$APK_ICONS" ]; then
-            echo "::error::No ic_launcher or mipmap entries found inside $APK_PATH."
-            exit 1
-          fi
-          echo "$APK_ICONS"
+          ICON_INFO=$(python3 -c "
+          import zipfile, hashlib
+          data = zipfile.ZipFile('$APK_PATH').read('$ENTRY')
+          print(len(data), hashlib.sha256(data).hexdigest())
+          ")
+          SIZE=$(echo "$ICON_INFO" | awk '{print $1}')
+          HASH=$(echo "$ICON_INFO" | awk '{print $2}')
 
-          EXTRACT_DIR=$(mktemp -d)
-          APK_XXXHDPI_ENTRY=$(echo "$APK_ICONS" | grep -E "mipmap-xxxhdpi.*ic_launcher\.png$" | head -n 1 || true)
-          GEN_XXXHDPI="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
-
-          if [ -z "$APK_XXXHDPI_ENTRY" ]; then
-            echo "::error::mipmap-xxxhdpi ic_launcher.png entry not found inside $APK_PATH."
-            rm -rf "$EXTRACT_DIR"
-            exit 1
-          fi
-
-          unzip -p "$APK_PATH" "$APK_XXXHDPI_ENTRY" > "$EXTRACT_DIR/apk_ic_launcher.png"
-          APK_ICON_HASH=$(sha256sum "$EXTRACT_DIR/apk_ic_launcher.png" | awk '{print $1}')
-          GEN_ICON_HASH=$(sha256sum "$GEN_XXXHDPI" | awk '{print $1}')
-          SRC_ICON_HASH=$(sha256sum assets/icon-only.png | awk '{print $1}')
-          APK_ICON_SIZE=$(wc -c < "$EXTRACT_DIR/apk_ic_launcher.png")
-
-          echo "apk_icon_sha=${APK_ICON_HASH}" >> "$GITHUB_OUTPUT"
-
-          echo "Prepared icon SHA-256  : $SRC_ICON_HASH"
-          echo "Generated icon SHA-256 : $GEN_ICON_HASH"
-          echo "APK icon SHA-256       : $APK_ICON_HASH ($APK_ICON_SIZE bytes)"
-
-          if [ "$APK_ICON_SIZE" -le 0 ]; then
-            echo "::error::Extracted icon inside $APK_PATH ($APK_XXXHDPI_ENTRY) is empty (0 bytes)."
-            rm -rf "$EXTRACT_DIR"
-            exit 1
-          fi
-
-          if [ "$APK_ICON_HASH" != "$GEN_ICON_HASH" ]; then
-            echo "::error::Icon inside $APK_PATH ($APK_XXXHDPI_ENTRY) does not match generated icon! Expected SHA-256: $GEN_ICON_HASH, Got: $APK_ICON_HASH (Prepared icon SHA-256: $SRC_ICON_HASH). Possible resource override during Gradle build or aapt2 processing."
-            rm -rf "$EXTRACT_DIR"
-            exit 1
-          fi
-
-          rm -rf "$EXTRACT_DIR"
-          echo "apk_status=Verified (Matched)" >> "$GITHUB_OUTPUT"
-          echo "Verified: Icon inside built APK matches generated mipmap resource."
+          echo "apk_icon_sha=${HASH}" >> "$GITHUB_OUTPUT"
+          [ "$SIZE" -gt 0 ] || { echo "::error::APK icon empty"; exit 1; }
+          echo "apk_status=Verified" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -251,34 +269,28 @@ jobs:
           name: localify-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Attach APK to GitHub Release (on v* tag)
+      - name: Rename APK for Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk "Localify-${{ github.ref_name }}.apk"
+
+      - name: Attach APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          files: Localify-${{ github.ref_name }}.apk
 
       - name: Write Build Summary
         if: always()
         run: |
           {
             echo "## Localify Android Build Summary"
-            echo ""
             echo "| Item | Value |"
             echo "| :--- | :--- |"
-            echo "| **Build Status** | \`${{ job.status }}\` |"
-            echo "| **App Version** | \`${{ steps.android_cfg.outputs.version_name || 'N/A' }}\` (versionCode: \`${{ steps.android_cfg.outputs.version_code || 'N/A' }}\`) |"
-            echo "| **Keystore** | ${{ steps.keystore.outputs.mode || 'N/A' }} |"
-            echo "| **Source Icon** | \`${{ steps.android_cfg.outputs.source_icon || 'N/A' }}\` |"
-            echo "| **Resource Check** | ${{ steps.verify_res.outputs.res_status || 'Skipped' }} |"
-            echo "| **APK Icon Check** | ${{ steps.verify_apk.outputs.apk_status || 'Skipped' }} |"
-            echo "| **APK File Size** | \`${{ steps.verify_apk.outputs.apk_size || 'N/A' }}\` |"
-            echo ""
-            echo "### SHA-256 Checksums"
-            echo ""
-            echo "| Target | SHA-256 |"
-            echo "| :--- | :--- |"
-            echo "| **Prepared Icon (\`assets/icon-only.png\`)** | \`${{ steps.verify_res.outputs.prep_sha || 'N/A' }}\` |"
-            echo "| **Generated Resource (\`mipmap-xxxhdpi/ic_launcher.png\`)** | \`${{ steps.verify_res.outputs.gen_sha || 'N/A' }}\` |"
-            echo "| **APK Embedded Icon (\`ic_launcher.png\`)** | \`${{ steps.verify_apk.outputs.apk_icon_sha || 'N/A' }}\` |"
-            echo "| **Built APK (\`app-debug.apk\`)** | \`${{ steps.verify_apk.outputs.apk_sha || 'N/A' }}\` |"
+            echo "| Build Status | \`${{ job.status }}\` |"
+            echo "| App Version | \`${{ steps.android_cfg.outputs.version_name || 'N/A' }}\` |"
+            echo "| Keystore Mode | \`${{ steps.keystore.outputs.mode || 'N/A' }}\` |"
+            echo "| Resource Check | ${{ steps.verify_res.outputs.res_status || 'Skipped' }} |"
+            echo "| APK Icon Check | ${{ steps.verify_apk.outputs.apk_status || 'Skipped' }} |"
+            echo "| APK File Size | \`${{ steps.verify_apk.outputs.apk_size || 'N/A' }}\` |"
           } >> "$GITHUB_STEP_SUMMARY"

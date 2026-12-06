@@ -9,6 +9,8 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
@@ -18,6 +20,7 @@ import android.support.v4.media.session.PlaybackStateCompat;
 import android.util.Base64;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 import androidx.media.session.MediaButtonReceiver;
 
 public class MediaPlaybackService extends Service {
@@ -88,7 +91,7 @@ public class MediaPlaybackService extends Service {
                 float playbackRate = intent.getFloatExtra("playbackRate", 1.0f);
 
                 updateMediaSessionAndNotification(
-                    trackId, title, artist, album, coverBase64, isPlaying, positionMs, durationMs, playbackRate
+                        trackId, title, artist, album, coverBase64, isPlaying, positionMs, durationMs, playbackRate
                 );
             }
         }
@@ -96,16 +99,16 @@ public class MediaPlaybackService extends Service {
     }
 
     private void updateMediaSessionAndNotification(
-        String trackId, String title, String artist, String album, String coverBase64,
-        boolean isPlaying, long positionMs, long durationMs, float playbackRate
+            String trackId, String title, String artist, String album, String coverBase64,
+            boolean isPlaying, long positionMs, long durationMs, float playbackRate
     ) {
         Bitmap art = resolveBitmap(trackId, coverBase64);
 
         MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title != null ? title : "Localify")
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist != null ? artist : "Unknown Artist")
-            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album != null ? album : "Localify")
-            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(durationMs, 0L));
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title != null ? title : "Localify")
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist != null ? artist : "Unknown Artist")
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album != null ? album : "Localify")
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(durationMs, 0L));
 
         if (art != null) {
             metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art);
@@ -113,65 +116,65 @@ public class MediaPlaybackService extends Service {
         mediaSession.setMetadata(metaBuilder.build());
 
         long actions = PlaybackStateCompat.ACTION_PLAY
-            | PlaybackStateCompat.ACTION_PAUSE
-            | PlaybackStateCompat.ACTION_PLAY_PAUSE
-            | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
-            | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
-            | PlaybackStateCompat.ACTION_SEEK_TO;
+                | PlaybackStateCompat.ACTION_PAUSE
+                | PlaybackStateCompat.ACTION_PLAY_PAUSE
+                | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+                | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+                | PlaybackStateCompat.ACTION_SEEK_TO;
 
         int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
         float speed = isPlaying ? Math.max(playbackRate, 0.25f) : 0.0f;
 
         PlaybackStateCompat playbackState = new PlaybackStateCompat.Builder()
-            .setActions(actions)
-            .setState(state, Math.max(positionMs, 0L), speed, SystemClock.elapsedRealtime())
-            .build();
+                .setActions(actions)
+                .setState(state, Math.max(positionMs, 0L), speed, SystemClock.elapsedRealtime())
+                .build();
         mediaSession.setPlaybackState(playbackState);
 
         Intent openAppIntent = new Intent(this, MainActivity.class);
         openAppIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent contentIntent = PendingIntent.getActivity(
-            this, 0, openAppIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                this, 0, openAppIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
         Intent stopIntent = new Intent(this, MediaPlaybackService.class);
         stopIntent.setAction(ACTION_STOP);
         PendingIntent deleteIntent = PendingIntent.getService(
-            this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
         NotificationCompat.Action prevAction = new NotificationCompat.Action(
-            android.R.drawable.ic_media_previous, "Previous",
-            MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS)
+                android.R.drawable.ic_media_previous, "Previous",
+                MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS)
         );
         NotificationCompat.Action playPauseAction = new NotificationCompat.Action(
-            isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-            isPlaying ? "Pause" : "Play",
-            MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_PLAY_PAUSE)
+                isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                isPlaying ? "Pause" : "Play",
+                MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_PLAY_PAUSE)
         );
         NotificationCompat.Action nextAction = new NotificationCompat.Action(
-            android.R.drawable.ic_media_next, "Next",
-            MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_SKIP_TO_NEXT)
+                android.R.drawable.ic_media_next, "Next",
+                MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_SKIP_TO_NEXT)
         );
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(title != null ? title : "Localify")
-            .setContentText(artist != null ? artist : "Unknown Artist")
-            .setSubText(album)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setLargeIcon(art)
-            .setContentIntent(contentIntent)
-            .setDeleteIntent(deleteIntent)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOnlyAlertOnce(true)
-            .setOngoing(isPlaying)
-            .addAction(prevAction)
-            .addAction(playPauseAction)
-            .addAction(nextAction)
-            .setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
-                .setMediaSession(mediaSession.getSessionToken())
-                .setShowActionsInCompactView(0, 1, 2))
-            .build();
+                .setContentTitle(title != null ? title : "Localify")
+                .setContentText(artist != null ? artist : "Unknown Artist")
+                .setSubText(album)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setLargeIcon(art)
+                .setContentIntent(contentIntent)
+                .setDeleteIntent(deleteIntent)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOnlyAlertOnce(true)
+                .setOngoing(isPlaying)
+                .addAction(prevAction)
+                .addAction(playPauseAction)
+                .addAction(nextAction)
+                .setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
+                        .setMediaSession(mediaSession.getSessionToken())
+                        .setShowActionsInCompactView(0, 1, 2))
+                .build();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -182,16 +185,20 @@ public class MediaPlaybackService extends Service {
 
     private Bitmap resolveBitmap(String trackId, String coverBase64) {
         String safeTrackId = trackId != null ? trackId : "";
-        if (safeTrackId.equals(currentTrackId) && (coverBase64 == null || coverBase64.isEmpty()) && cachedCover != null) {
+        String sourceBase64 = (coverBase64 != null && !coverBase64.isEmpty())
+                ? coverBase64
+                : (safeTrackId.equals(MainActivity.latestTrackId) ? MainActivity.latestCoverBase64 : "");
+
+        if (safeTrackId.equals(currentTrackId) && (sourceBase64 == null || sourceBase64.isEmpty()) && cachedCover != null) {
             return cachedCover;
         }
 
         currentTrackId = safeTrackId;
-        if (coverBase64 != null && !coverBase64.isEmpty()) {
+        if (sourceBase64 != null && !sourceBase64.isEmpty()) {
             try {
-                String pureBase64 = coverBase64.contains(",")
-                    ? coverBase64.substring(coverBase64.indexOf(",") + 1)
-                    : coverBase64;
+                String pureBase64 = sourceBase64.contains(",")
+                        ? sourceBase64.substring(sourceBase64.indexOf(",") + 1)
+                        : sourceBase64;
                 byte[] decoded = Base64.decode(pureBase64, Base64.DEFAULT);
                 Bitmap bmp = BitmapFactory.decodeByteArray(decoded, 0, decoded.length);
                 if (bmp != null) {
@@ -201,16 +208,32 @@ public class MediaPlaybackService extends Service {
             } catch (Exception ignored) {}
         }
 
-        cachedCover = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+        cachedCover = getFallbackAppIconBitmap();
         return cachedCover;
+    }
+
+    private Bitmap getFallbackAppIconBitmap() {
+        try {
+            Drawable drawable = ContextCompat.getDrawable(this, R.mipmap.ic_launcher);
+            if (drawable == null) return null;
+            int w = drawable.getIntrinsicWidth() > 0 ? drawable.getIntrinsicWidth() : 256;
+            int h = drawable.getIntrinsicHeight() > 0 ? drawable.getIntrinsicHeight() : 256;
+            Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+            drawable.draw(canvas);
+            return bitmap;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID,
-                "Localify Music Playback",
-                NotificationManager.IMPORTANCE_LOW
+                    CHANNEL_ID,
+                    "Localify Music Playback",
+                    NotificationManager.IMPORTANCE_LOW
             );
             channel.setDescription("แสดงแถบควบคุมการเล่นเพลงบนหน้าจอล็อกและแถบแจ้งเตือน");
             channel.setShowBadge(false);

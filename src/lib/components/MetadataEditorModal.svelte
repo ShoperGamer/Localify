@@ -1,4 +1,3 @@
-<!-- src/lib/components/MetadataEditorModal.svelte -->
 <script lang="ts">
   import { libraryStore } from '../stores/libraryStore.svelte';
   import { playerStore } from '../stores/playerStore.svelte';
@@ -7,7 +6,6 @@
 
   const target = libraryStore.editingTrack;
 
-  // กำหนดค่าเริ่มต้นตาม track ปัจจุบันโดยตรง ไม่ต้องผ่าน $effect
   let draftTitle = $state(target?.title ?? '');
   let draftArtist = $state(target?.artist ?? '');
   let draftAlbum = $state(target?.album ?? '');
@@ -15,7 +13,7 @@
   let pendingCoverBlob = $state<Blob | null | undefined>(undefined);
   let previewCoverUrl = $state<string | null>(target ? libraryStore.getCoverUrl(target) : null);
   let isSaving = $state(false);
-  let coverInputEl: HTMLInputElement | null = null;
+  let coverInputEl = $state<HTMLInputElement | null>(null);
 
   async function onCoverFilePicked(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
@@ -64,6 +62,16 @@
         },
         isPlayingThis
       );
+
+      if (isPlayingThis) {
+        await playerStore.syncCurrentTrackMetadata({
+          id: target.id,
+          title: draftTitle,
+          artist: draftArtist,
+          album: draftAlbum,
+          lrcContent: draftLrc
+        });
+      }
     } finally {
       isSaving = false;
     }
@@ -122,7 +130,9 @@
 
       <div class="space-y-3">
         <div>
-          <label for="meta-title" class="mb-1 block text-xs font-semibold text-neutral-400">ชื่อเพลง</label>
+          <label for="meta-title" class="mb-1 block text-xs font-semibold text-neutral-400">
+            ชื่อเพลง
+          </label>
           <input
             id="meta-title"
             type="text"
@@ -133,7 +143,9 @@
 
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label for="meta-artist" class="mb-1 block text-xs font-semibold text-neutral-400">ศิลปิน</label>
+            <label for="meta-artist" class="mb-1 block text-xs font-semibold text-neutral-400">
+              ศิลปิน
+            </label>
             <input
               id="meta-artist"
               type="text"
@@ -143,7 +155,9 @@
           </div>
 
           <div>
-            <label for="meta-album" class="mb-1 block text-xs font-semibold text-neutral-400">อัลบั้ม</label>
+            <label for="meta-album" class="mb-1 block text-xs font-semibold text-neutral-400">
+              อัลบั้ม
+            </label>
             <input
               id="meta-album"
               type="text"

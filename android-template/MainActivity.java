@@ -38,6 +38,9 @@ public class MainActivity extends BridgeActivity {
     private static final List<JSONObject> pendingSharedFiles = new ArrayList<>();
     private static MainActivity instance;
 
+    public static volatile String latestTrackId = "";
+    public static volatile String latestCoverBase64 = "";
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         instance = this;
@@ -91,7 +94,7 @@ public class MainActivity extends BridgeActivity {
                 perms.add(Manifest.permission.READ_EXTERNAL_STORAGE);
             }
             if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                 perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
             }
         }
@@ -180,8 +183,8 @@ public class MainActivity extends BridgeActivity {
 
     public static void emitMediaAction(String action, long seekPositionMs) {
         String js = String.format(
-            "window.dispatchEvent(new CustomEvent('localify:media-action', { detail: { action: '%s', positionMs: %d } }));",
-            action, seekPositionMs
+                "window.dispatchEvent(new CustomEvent('localify:media-action', { detail: { action: '%s', positionMs: %d } }));",
+                action, seekPositionMs
         );
         notifyWeb(js);
     }
@@ -247,8 +250,8 @@ public class MainActivity extends BridgeActivity {
             if (!tempFile.exists()) return "";
 
             String safeName = (fileName != null && !fileName.trim().isEmpty())
-                ? fileName.replaceAll("[\\\\/:*?\"<>|]", "_")
-                : "Localify_Track.mp3";
+                    ? fileName.replaceAll("[\\\\/:*?\"<>|]", "_")
+                    : "Localify_Track.mp3";
             String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType : "audio/mpeg";
 
             try {
@@ -291,10 +294,10 @@ public class MainActivity extends BridgeActivity {
                         }
                     }
                     MediaScannerConnection.scanFile(
-                        MainActivity.this,
-                        new String[]{outFile.getAbsolutePath()},
-                        new String[]{safeMime},
-                        null
+                            MainActivity.this,
+                            new String[]{outFile.getAbsolutePath()},
+                            new String[]{safeMime},
+                            null
                     );
                 }
                 return "Download/Localify/" + safeName;
@@ -320,13 +323,17 @@ public class MainActivity extends BridgeActivity {
             long durationMs = call.getLong("durationMs", 0L);
             float playbackRate = call.getFloat("playbackRate", 1.0f);
 
+            MainActivity.latestTrackId = trackId != null ? trackId : "";
+            if (coverBase64 != null && !coverBase64.isEmpty()) {
+                MainActivity.latestCoverBase64 = coverBase64;
+            }
+
             Intent serviceIntent = new Intent(getContext(), MediaPlaybackService.class);
             serviceIntent.setAction(MediaPlaybackService.ACTION_UPDATE);
             serviceIntent.putExtra("trackId", trackId);
             serviceIntent.putExtra("title", title);
             serviceIntent.putExtra("artist", artist);
             serviceIntent.putExtra("album", album);
-            serviceIntent.putExtra("coverBase64", coverBase64);
             serviceIntent.putExtra("isPlaying", isPlaying);
             serviceIntent.putExtra("positionMs", positionMs);
             serviceIntent.putExtra("durationMs", durationMs);
@@ -342,6 +349,8 @@ public class MainActivity extends BridgeActivity {
 
         @PluginMethod
         public void stopPlayback(PluginCall call) {
+            MainActivity.latestTrackId = "";
+            MainActivity.latestCoverBase64 = "";
             Intent serviceIntent = new Intent(getContext(), MediaPlaybackService.class);
             getContext().stopService(serviceIntent);
             call.resolve(new JSObject());
