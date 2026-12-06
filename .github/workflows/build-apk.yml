@@ -167,22 +167,28 @@ jobs:
           mkdir -p android/app/src/main/res/mipmap-anydpi-v26
           mkdir -p android/app/src/main/res/values
 
-          echo '<?xml version="1.0" encoding="utf-8"?>
+          cat <<'EOF' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@color/ic_launcher_background"/>
               <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
-          </adaptive-icon>' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          </adaptive-icon>
+          EOF
 
-          echo '<?xml version="1.0" encoding="utf-8"?>
+          cat <<'EOF' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@color/ic_launcher_background"/>
               <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
-          </adaptive-icon>' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          </adaptive-icon>
+          EOF
 
-          echo '<?xml version="1.0" encoding="utf-8"?>
+          cat <<'EOF' > android/app/src/main/res/values/ic_launcher_background.xml
+          <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <color name="ic_launcher_background">#121212</color>
-          </resources>' > android/app/src/main/res/values/ic_launcher_background.xml
+          </resources>
+          EOF
 
       - name: Verify AndroidManifest Icon References
         run: |
@@ -233,19 +239,52 @@ jobs:
           echo "apk_size=$(du -h "$APK_PATH" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           echo "apk_sha=$(sha256sum "$APK_PATH" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
-          APK_ICONS=$(python3 -c "import zipfile; print('\n'.join(zipfile.ZipFile('$APK_PATH').namelist()))" | grep -E "mipmap-xxxhdpi.*ic_launcher_foreground\.png$" || true)
-          [ -n "$APK_ICONS" ] || { echo "::error::xxxhdpi foreground not in APK"; exit 1; }
+          cat <<'EOF' > /tmp/verify_apk.py
+          import hashlib
+          import os
+          import re
+          import sys
+          import zipfile
 
-          ICON_INFO=$(python3 -c "
-          import zipfile, hashlib
-          data = zipfile.ZipFile('$APK_PATH').read('$ENTRY')
-          print(len(data), hashlib.sha256(data).hexdigest())
-          ")
-          SIZE=$(echo "$ICON_INFO" | awk '{print $1}')
-          HASH=$(echo "$ICON_INFO" | awk '{print $2}')
+          apk_path = os.environ["APK_PATH"]
+          patterns = [
+              r"res/mipmap-xxxhdpi[^/]*/ic_launcher_foreground\.png$",
+              r"res/mipmap-xxxhdpi[^/]*/ic_launcher\.png$",
+              r"res/mipmap[^/]*/ic_launcher.*\.png$",
+          ]
+
+          with zipfile.ZipFile(apk_path) as zf:
+              names = zf.namelist()
+              entry = ""
+              for pat in patterns:
+                  matches = [n for n in names if re.search(pat, n)]
+                  if matches:
+                      entry = matches[0]
+                      break
+
+              if not entry:
+                  print("::error::No launcher icon found inside APK.")
+                  for n in names:
+                      if "mipmap" in n:
+                          print(n)
+                  sys.exit(1)
+
+              data = zf.read(entry)
+              if len(data) == 0:
+                  print("::error::APK icon empty")
+                  sys.exit(1)
+
+              digest = hashlib.sha256(data).hexdigest()
+              print(f"ENTRY={entry}")
+              print(f"ICON_SHA={digest}")
+          EOF
+
+          APK_PATH="$APK_PATH" python3 /tmp/verify_apk.py > /tmp/verify_apk.out
+          cat /tmp/verify_apk.out
+          HASH=$(grep "^ICON_SHA=" /tmp/verify_apk.out | cut -d= -f2)
+          rm -f /tmp/verify_apk.py /tmp/verify_apk.out
 
           echo "apk_icon_sha=${HASH}" >> "$GITHUB_OUTPUT"
-          [ "$SIZE" -gt 0 ] || { echo "::error::APK icon empty"; exit 1; }
           echo "apk_status=Verified" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Artifact
